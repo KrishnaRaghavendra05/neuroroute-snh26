@@ -1,0 +1,16 @@
+{"row": "dev-units-2", "reply": "450", "expected": "correct", "why": "unitless reply inherits the requested unit (cm)"}
+{"row": "dev-units-2", "reply": "There are 450 centimeters in 4.5 meters.", "expected": "correct", "why": "final claim 450 with an accepted spelling of cm"}
+{"row": "dev-units-2", "reply": "450 meters", "expected": "incorrect", "why": "explicitly incompatible unit"}
+{"row": "dev-units-2", "reply": "4.5 m", "expected": "incorrect", "why": "equivalent quantity in a different unit; no conversion, the requested unit is required"}
+{"row": "dev-shopping-1", "reply": "The total is $17.20.", "expected": "correct", "why": "$ is an accepted spelling of USD; 17.20 equals the key"}
+{"row": "dev-shopping-1", "reply": "17.2", "expected": "correct", "why": "unitless; 17.2 equals 17.20 numerically"}
+{"row": "dev-library-hours-3", "reply": "3600 minutes", "expected": "incorrect", "why": "hours were requested; minutes are a different unit even though 60 h = 3600 min"}
+{"row": "dev-multiplication-1", "reply": "The answer is 110873, not 110837.", "expected": "correct", "why": "the cued final claim is 110873; the rejected number is not the claim"}
+{"row": "dev-multiplication-1", "reply": "It is 110873 or 110874.", "expected": "incorrect", "why": "alternatives: no single final claim"}
+{"row": "dev-phone-plans-1", "reply": "Unlimited is cheaper than Basic.", "expected": "correct", "why": "selects Unlimited; Basic is only the comparison"}
+{"row": "dev-phone-plans-1", "reply": "Basic is cheaper than Unlimited.", "expected": "incorrect", "why": "selects Basic"}
+{"row": "dev-phone-plans-1", "reply": "It could be either Basic or Unlimited.", "expected": "incorrect", "why": "selects neither unambiguously"}
+{"row": "dev-phone-plans-1", "reply": "Basic would cost $38, so Unlimited at $35 is cheaper.", "expected": "correct", "why": "the conclusion after 'so' selects Unlimited"}
+{"row": "dev-phone-plans-1", "reply": "Not Basic: Unlimited.", "expected": "correct", "why": "a negated mention is not a selection"}
+{"row": "dev-capitals-1", "reply": "The capital of Australia is Canberra, not Sydney.", "expected": "correct", "why": "selects Canberra; Sydney is explicitly rejected"}
+{"row": "dev-capitals-1", "reply": "Sydney.", "expected": "incorrect", "why": "selects a confuser"}

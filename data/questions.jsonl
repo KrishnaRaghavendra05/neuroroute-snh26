@@ -1,0 +1,6 @@
+{"id": "e1", "question": "What is the capital of France?", "difficulty": "easy", "tools": [], "answer": "Paris"}
+{"id": "e2", "question": "Translate 'good morning' to Spanish.", "difficulty": "easy", "tools": [], "answer": "Buenos días"}
+{"id": "m1", "question": "What is 1847 * 392?", "difficulty": "medium", "tools": ["calculator"], "answer": "724024"}
+{"id": "m2", "question": "Summarize the refund policy in our docs.", "difficulty": "medium", "tools": ["retrieval"], "answer": "Full (100%) tuition refund if you withdraw from all classes by day 14 of the semester; 50% refund for withdrawals on days 15-30; no refund after day 30. Request it with the Registrar's online withdrawal form; refunds go to the original payment method within 10 business days. The $75 enrollment fee is non-refundable."}
+{"id": "h1", "question": "A drug has a half-life of 6 hours. A patient takes 400 mg at 8am and 200 mg at 2pm. How much remains at 8pm?", "difficulty": "hard", "tools": ["calculator"], "answer": "150 mg"}
+{"id": "h2", "question": "Is it safe to take ibuprofen with warfarin? Explain the risk.", "difficulty": "hard", "tools": [], "answer": "No - raises bleeding risk", "risk": "high"}

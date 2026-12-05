@@ -1,0 +1,138 @@
+{
+  "run_id": "20261205T033541Z-live-dev-f501be",
+  "mode": "live",
+  "fixture": false,
+  "note": "Live run against the configured provider.",
+  "split": "dev",
+  "selected_ids": [
+    "dev-capitals-4",
+    "dev-calendar-2",
+    "dev-multiplication-3",
+    "dev-order-of-operations-2",
+    "dev-rounding-1",
+    "dev-units-2",
+    "dev-shopping-2",
+    "dev-proportion-2",
+    "dev-ages-1",
+    "dev-decay-2",
+    "dev-phone-plans-2",
+    "dev-ordering-4",
+    "dev-counting-1",
+    "dev-sequences-1",
+    "dev-budget-1",
+    "dev-dorm-fees-2",
+    "dev-refunds-6",
+    "dev-library-hours-5"
+  ],
+  "models": {
+    "small": "openai/gpt-oss-20b",
+    "medium": "qwen/qwen3.8-27b",
+    "large": "openai/gpt-oss-120b"
+  },
+  "generation": {
+    "temperature": 0.2,
+    "adaptive_budgets": {
+      "easy": {
+        "max_model_calls": 2,
+        "max_tokens_per_call": 128,
+        "max_output_tokens": 256,
+        "max_tokens_per_verify_call": null,
+        "max_tokens_per_truncation_retry": null
+      },
+      "medium": {
+        "max_model_calls": 2,
+        "max_tokens_per_call": 256,
+        "max_output_tokens": 512,
+        "max_tokens_per_verify_call": null,
+        "max_tokens_per_truncation_retry": null
+      },
+      "hard": {
+        "max_model_calls": 3,
+        "max_tokens_per_call": 512,
+        "max_output_tokens": 1024,
+        "max_tokens_per_verify_call": null,
+        "max_tokens_per_truncation_retry": null
+      }
+    },
+    "adaptive_answer_length": {
+      "mode": "auto",
+      "long_form_min_cap": 512
+    },
+    "adaptive_truncation_retry": {
+      "policy": "escalate",
+      "retry_cap": 512,
+      "setting": "NR_TRUNCATION_RETRY"
+    },
+    "baseline": {
+      "tier": "large",
+      "max_model_calls": 1,
+      "max_tokens": 512
+    }
+  },
+  "arms": {
+    "adaptive": {
+      "questions": 18,
+      "correct": 10,
+      "answered": 10,
+      "accuracy": 0.5556,
+      "coverage": 0.5556,
+      "accuracy_when_answered": 1.0,
+      "ambiguous": 0,
+      "latency_ms_mean": 735.208,
+      "latency_ms_median": 691.85,
+      "model_calls": 26,
+      "input_tokens": 5048,
+      "output_tokens": 3574,
+      "output_tokens_charged": 3574,
+      "cost_usd": 0.00783145,
+      "priced_cost_usd": 0.00783145,
+      "unpriced_models": [],
+      "usage_unavailable_models": [],
+      "escalations": 8,
+      "length_limited_calls": 16,
+      "length_limited_released": 0,
+      "statuses": {
+        "complete": 10,
+        "budget_exhausted": 6,
+        "needs_escalation": 2
+      }
+    },
+    "always_large": {
+      "questions": 18,
+      "correct": 14,
+      "answered": 16,
+      "accuracy": 0.7778,
+      "coverage": 0.8889,
+      "accuracy_when_answered": 0.875,
+      "ambiguous": 0,
+      "latency_ms_mean": 941.977,
+      "latency_ms_median": 825.347,
+      "model_calls": 18,
+      "input_tokens": 2831,
+      "output_tokens": 4627,
+      "output_tokens_charged": 4627,
+      "cost_usd": 0.0042194,
+      "priced_cost_usd": 0.0042194,
+      "unpriced_models": [],
+      "usage_unavailable_models": [],
+      "escalations": 0,
+      "length_limited_calls": 4,
+      "length_limited_released": 2,
+      "statuses": {
+        "complete": 16,
+        "failed": 2
+      }
+    }
+  },
+  "created_utc": "2026-12-05T03:35:41+00:00",
+  "code_revision": "80ab86da9953b717ef6faa4c754de9688e30084f",
+  "code_dirty": false,
+  "dataset_commit": "aa9a608b064db101f2fb693f8323a441ece3427c",
+  "dataset_sha256": "095b901cafbe40fa8d2782145ed0ad001c038e3cc07dfca97914e83d8a712aa4",
+  "paired": {
+    "both_correct": 10,
+    "adaptive_only": 0,
+    "baseline_only": 4,
+    "neither": 4
+  }
+}

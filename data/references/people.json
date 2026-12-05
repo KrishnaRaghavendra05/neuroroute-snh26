@@ -1,0 +1,43 @@
+{
+  "collection": "people",
+  "about": "Development reference collection for source-backed biography verification. Each fact is a short paraphrase of the listed pages (checked 2026-12-03), not a quotation. Separate from the fictional campus handbook (data/corpus) and from the evaluation set (data/eval). A fact not listed here is not settled by this collection.",
+  "subjects": [
+    {
+      "id": "ali-hazelwood",
+      "name": "Ali Hazelwood",
+      "aliases": [],
+      "sources": [
+        "https://alihazelwood.com/",
+        "https://www.penguinrandomhouse.com/authors/2245496/ali-hazelwood/"
+      ],
+      "facts": [
+        "Romance novelist; described as a #1 New York Times bestselling author.",
+        "Originally from Italy.",
+        "Lived in Germany and Japan before moving to the United States.",
+        "Moved to the United States to pursue a PhD in neuroscience.",
+        "Worked as a professor for about three years and left academia in 2022 to write full time.",
+        "Has written peer-reviewed articles about brain science.",
+        "Writes contemporary and fantasy romance; her books include The Love Hypothesis."
+      ]
+    },
+    {
+      "id": "kazuo-ishiguro",
+      "name": "Kazuo Ishiguro",
+      "aliases": [],
+      "sources": [
+        "https://www.nobelprize.org/prizes/literature/2017/ishiguro/biographical/",
+        "https://www.nobelprize.org/prizes/literature/2017/ishiguro/facts/",
+        "https://www.nobelprize.org/prizes/literature/2017/bio-bibliography/"
+      ],
+      "facts": [
+        "Novelist; awarded the 2017 Nobel Prize in Literature.",
+        "Born in Nagasaki, Japan, in 1954.",
+        "His family moved to Guildford, Surrey, England when he was five.",
+        "Studied English literature and philosophy at the University of Kent.",
+        "Completed a master's degree in creative writing at the University of East Anglia in 1980.",
+        "His most renowned novel is The Remains of the Day (1989).",
+        "His writing is associated with memory, time and self-delusion."
+      ]
+    }
+  ]
+}

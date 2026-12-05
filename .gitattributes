@@ -1,0 +1,5 @@
+# Byte-exact files. The dashboard checks the evaluation dataset by SHA-256 against the hash
+# recorded in each saved run, and the packaged demo runs are copies of the measured originals,
+# so neither may have its line endings rewritten on checkout (e.g. core.autocrlf=true on Windows).
+data/eval/questions.jsonl -text
+demo_data/** -text
