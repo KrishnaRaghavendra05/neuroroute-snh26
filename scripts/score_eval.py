@@ -36,6 +36,14 @@ its answer, then compare value (Decimal, row tolerance inclusive) and unit.
      and is skipped (its range endpoints are not kept). LaTeX inline math is notation, not a
      parenthetical: inside a balanced "\\( ... \\)" the number is read as usual ("the 8th term
      is \\( \\boxed{383} \\)" claims 383); an unclosed "\\(" still opens a parenthetical.
+     Both endpoints of a range the question names, repeated as one range phrase ("1–100",
+     "1 to 100", "between 1 and 100", "1 ≤ n ≤ 100" for "from 1 to 100"), restate the question
+     too, so "Thus, 47 integers in the range 1–100 are divisible by 3 or 5" claims 47. A lone
+     endpoint ("all 100 integers") is still a claim, and a range the question does not name
+     keeps both numbers.
+     A range stated AS the answer (right after a conclusion cue or opening the sentence, with no
+     number after it: "the final count is between 1 and 6") is never a restatement, even with the
+     question's own endpoints: it is an interval answer (ambiguous, see 3).
      Otherwise, if that would leave nothing, the
      non-negated mentions are kept. The size of a population examined ("examined
      all 200 numbers", "after reviewing all 80 records") is not a claim unless the
@@ -51,8 +59,10 @@ its answer, then compare value (Decimal, row tolerance inclusive) and unit.
      those; if none remain, no credit ("no matches" is never read as 0).
   3. If a conclusion cue ("is", "are", "=", "total", "costs", ":"...) precedes a
      claim, take the first claim after the last such cue; otherwise the only
-     claim, or the one in the requested unit. Alternatives joined by "or", or
-     several numbers with nothing to choose between them -> ambiguous.
+     claim, or the one in the requested unit. Alternatives joined by "or", a chosen
+     number that is an endpoint of a range the question does not name ("between 18 and
+     22", "18–22": a set of possible answers), or several numbers with nothing to choose
+     between them -> ambiguous.
   Unfinished: a reply that stops mid-calculation (open display math, or a trailing
   operator, comma or LaTeX line break) has no final answer: incorrect, whatever its last
   number. An explicit final answer is itself checked: "Final answer: 12 +" states no
@@ -198,6 +208,26 @@ _ORDINAL_SUFFIX = re.compile(r"(?:st|nd|rd|th)\b", re.I)
 # Balanced LaTeX inline math, "\( ... \)": its content is read like plain text.
 _INLINE_MATH = re.compile(r"\\\((.*?)\\\)", re.S)
 _RESTATE = re.compile(r",\s*which\b|\bi\.e\.|\bthat is\b|\bor equivalently\b", re.I)
+# A range of values written as one phrase: "1 to 100", "1 through 100", "1–100", "1-100", "between 1 and
+# 100", "1 ≤ n ≤ 100". Read from the question and the reply text only. In the reply, the SAME pair of
+# endpoints as a range the question names restates the question ("Thus, 47 integers in the range 1–100
+# are ..."), so neither endpoint is a claim. A range the question does not name, read as the answer
+# ("between 18 and 22 integers", "18–22"), is a set of possible answers: ambiguous.
+# Separators: "to", "through", "thru", an en dash, or a hyphen with no spaces. A spaced hyphen, the minus
+# sign and the em dash are arithmetic or clause punctuation, not ranges ("33 + 20 - 6", "47 — 100 ...").
+_RANGE_NUM = r"(?:[$€£]\s?)?(\d{1,3}(?:,\d{3})+(?!\d)|\d+(?:\.\d+)?)%?"
+_RANGE_END = r"(?![\d.,]\d)"
+_RANGE_LE = r"\s*(?:≤|<=|\\leq?\b)\s*"
+_RANGE = re.compile(rf"(?<![\w.,:]){_RANGE_NUM}(?:\s+(?:to|through|thru)\s+|\s*–\s*|-){_RANGE_NUM}{_RANGE_END}"
+                    rf"|\bbetween\s+{_RANGE_NUM}\s+and\s+{_RANGE_NUM}{_RANGE_END}"
+                    rf"|(?<![\w.,:]){_RANGE_NUM}{_RANGE_LE}[^\W\d_]{_RANGE_LE}{_RANGE_NUM}{_RANGE_END}", re.I)
+_RANGE_MASK = re.compile(r"\\[()]|[*_`]")  # LaTeX inline delimiters and Markdown emphasis; same length
+# A range stated AS the answer, even with the question's own endpoints: it directly follows a conclusion
+# cue or opens the sentence ("the final count is between 1 and 6", "The answer is 1–6", "Answer: 1-6"),
+# and no number follows it in the sentence. It is an interval answer (ambiguous), never a restatement,
+# so an earlier count cannot win by skipping it.
+_RANGE_ASSERTED = re.compile(r"(?:(?:\b(?:is|are|was|were|be|equals?|comes?\s+to|came\s+to|totals?|gives|makes|answer)\b"
+                             r"|=|≈|:)\s*|^\s*)(?:(?:somewhere|anywhere)\s+)?(?:from\s+)?$", re.I)
 # The size of the population examined: "examined all 200 numbers", "after reviewing all 80 records",
 # "checked each of the 50 rows". Unless the question asks how many items were examined, such a number
 # is not the claim. A final sentence holding only such numbers states no answer, and in the sentence
@@ -282,6 +312,7 @@ EXAMINED = "the number of items examined, not a result"
 RULE = "restates the question's counting rule (its digit or divisor)"
 ORDINAL = "the position the question asks about (an ordinal such as 8th), not a result"
 NEGATED = "negated or compared against"
+RANGE = "restates a range the question names (both endpoints)"
 
 
 @dataclass
@@ -293,6 +324,25 @@ class _Mention:
     text: str
     excluded: str | None = None  # why it is not a claim
     word: str | None = None      # word right after a unitless number ("yards" in "450 yards")
+    in_range: str | None = None  # an endpoint of a range the question does not name ("18–22")
+
+
+def _ranges(text: str) -> list[tuple[Decimal, Decimal, int, int, str, bool]]:
+    """Each range phrase in text (see _RANGE): (low, high, start of low, start of high, phrase, asserted);
+    asserted = stated as the answer (see _RANGE_ASSERTED)."""
+    masked = _RANGE_MASK.sub(lambda m: " " * len(m.group()), text)
+    out = []
+    for m in _RANGE.finditer(masked):
+        lo, hi = [g for g in range(1, 7) if m.group(g) is not None]
+        out.append((Decimal(m.group(lo).replace(",", "")), Decimal(m.group(hi).replace(",", "")),
+                    m.start(lo), m.start(hi), " ".join(text[m.start():m.end()].split()),
+                    bool(_RANGE_ASSERTED.search(masked[:m.start()])) and not _NUM.search(masked[m.end():])))
+    return out
+
+
+def _question_ranges(question: str) -> frozenset[tuple[Decimal, Decimal]]:
+    """The ranges the question names, as (low, high) endpoint pairs."""
+    return frozenset((lo, hi) for lo, hi, *_ in _ranges(question))
 
 
 def _rule_numbers(question: str) -> frozenset[Decimal]:
@@ -308,8 +358,16 @@ def _positions(question: str) -> frozenset[Decimal]:
 
 def _mentions(sentence: str, examined_is_asked: bool = False,
               rule: frozenset[Decimal] = frozenset(),
-              positions: frozenset[Decimal] = frozenset()) -> list[_Mention]:
+              positions: frozenset[Decimal] = frozenset(),
+              asked_ranges: frozenset[tuple[Decimal, Decimal]] = frozenset()) -> list[_Mention]:
     clocks = [m.span() for m in _CLOCK.finditer(sentence)]
+    restated_range: set[int] = set()  # starts of endpoints that repeat a range the question names
+    other_range: dict[int, str] = {}  # starts of endpoints of any other range -> the range phrase
+    for lo, hi, lo_at, hi_at, phrase, asserted in _ranges(sentence):
+        if (lo, hi) in asked_ranges and not asserted:
+            restated_range.update((lo_at, hi_at))
+        else:
+            other_range.update({lo_at: phrase, hi_at: phrase})
     restate_at = min((m.start() for m in _RESTATE.finditer(sentence)), default=len(sentence) + 1)
     # LaTeX inline math "\( ... \)" is notation, not an aside: blank its balanced delimiters (same
     # length, so offsets hold) before counting parentheses. An unclosed "\(" still counts as "(".
@@ -322,7 +380,7 @@ def _mentions(sentence: str, examined_is_asked: bool = False,
         value = Decimal(m.group(2).replace(",", "") + (m.group(3) or ""))
         unit = "percent" if sentence[m.end():m.end() + 1] == "%" else _unit_after(sentence[m.end():], prefix)
         before = sentence[:m.start()]
-        mention = _Mention(value, unit, m.start(), m.end(), m.group(0).strip())
+        mention = _Mention(value, unit, m.start(), m.end(), m.group(0).strip(), in_range=other_range.get(m.start(2)))
         if unit is None and prefix is None:
             w = re.match(r"\s*([^\W\d_][\w'-]*)", sentence[m.end():])
             mention.word = w.group(1).lower() if w else None
@@ -330,6 +388,8 @@ def _mentions(sentence: str, examined_is_asked: bool = False,
             mention.excluded = RULE
         elif value in positions and prefix is None and _ORDINAL_SUFFIX.match(sentence, m.end()):
             mention.excluded = ORDINAL
+        elif m.start(2) in restated_range:
+            mention.excluded = RANGE
         elif not examined_is_asked and _EXAMINED.search(before):
             mention.excluded = EXAMINED
         elif _NEG.search(before):
@@ -380,16 +440,16 @@ def _observed(sentence: str, claims: list[_Mention], asked: str | None, populati
 def _claim(reply: str, row_unit: str | None, examined_is_asked: bool = False,
            asked: str | None = None, question: str = "") -> tuple[_Mention | None, str]:
     sentences = [s for s in _SENT.split(reply.strip()) if s.strip()]
-    rule, positions = _rule_numbers(question), _positions(question)
+    rule, positions, asked_ranges = _rule_numbers(question), _positions(question), _question_ranges(question)
     examined_only = False  # a later sentence was skipped because it only sized the population examined
     restated_only = False  # a later sentence was skipped because it only restated the question (range, rule, position)
     population: set[str] = set()  # nouns of the examined populations ("records")
     for sentence in reversed(sentences):
-        mentions = _mentions(sentence, examined_is_asked, rule, positions)
+        mentions = _mentions(sentence, examined_is_asked, rule, positions, asked_ranges)
         if not mentions:
             continue
         claims = [m for m in mentions if not m.excluded]
-        if not claims and any(m.excluded in (RULE, ORDINAL) for m in mentions):
+        if not claims and any(m.excluded in (RULE, ORDINAL, RANGE) for m in mentions):
             restated_only = True  # its numbers are the question's own range, rule or position: no answer here
             continue
         claims = claims or [m for m in mentions if m.excluded not in (NEGATED, EXAMINED)]
@@ -418,6 +478,8 @@ def _claim(reply: str, row_unit: str | None, examined_is_asked: bool = False,
                 if len({(m.value, m.unit) for m in in_unit}) != 1:
                     return None, "ambiguous: several numbers and no conclusion marks one as the answer"
                 chosen = in_unit[0]
+        if chosen.in_range:  # "between 18 and 22", "18–22": a set of possible answers, not one
+            return None, f"ambiguous: a range of values ({chosen.in_range})"
         rivals = [m for m in pool if m is not chosen and m.value != chosen.value]
         for r in rivals:
             a, b = sorted((chosen, r), key=lambda m: m.start)

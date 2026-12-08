@@ -5,4 +5,5 @@ fastapi>=0.110
 uvicorn>=0.29
 streamlit>=1.35
 pillow>=10.0
+numpy>=1.26
 pytest>=8.0

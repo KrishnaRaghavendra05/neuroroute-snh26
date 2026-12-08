@@ -1,121 +1,54 @@
-"""Read-only benchmark dashboard: compare adaptive NeuroRoute with the
-always-large baseline from a saved run. No API key, no server, no inference.
+"""NeuroRoute home: the neural-route hero, three verified highlights and the ways in (Playground, Performance,
+the guided demo). No API key, no server, no inference.
 
     py -m streamlit run dashboard/app.py
 
-Reads runs/<run_id>/summary.json and results.jsonl (written by
-scripts/benchmark.py). Set NEUROROUTE_RUNS_DIR to read runs from elsewhere.
+The highlights are computed when the page opens from the packaged 31-question Reliability study evidence
+(demo_data/benchmark_v6, verified against its sha256 manifest by v6_data); nothing here is typed in by hand.
+The saved-run browser that used to live here is the Benchmark run viewer (pages/Benchmark_runs.py), linked
+from Performance.
 """
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import benchmark_data as bd  # noqa: E402
+import theme  # noqa: E402
+import v6_data  # noqa: E402
 
-ARM_LABEL = {"adaptive": "Adaptive NeuroRoute", "always_large": "Always-large (matched tools)"}
-VERDICT = {"correct": "✅ Correct", "incorrect": "❌ Incorrect", "ambiguous": "⚠️ Ambiguous (scored incorrect)",
-           "unanswered": "⛔ Unanswered (scored incorrect)"}
+st.set_page_config(page_title="NeuroRoute", layout="wide")
+theme.hero()
 
-st.set_page_config(page_title="NeuroRoute benchmark", layout="wide")
-st.title("NeuroRoute benchmark")
 
-runs_dir = Path(os.environ.get("NEUROROUTE_RUNS_DIR") or bd.RUNS_DIR)
-runs = bd.list_runs(runs_dir)
-if not runs:
-    st.warning(f"No saved benchmark runs in `{runs_dir}`. Create an offline sample from the repo root:")
-    st.code(bd.SAMPLE_COMMAND, language="powershell")
-    st.stop()
+@st.cache_data(show_spinner=False)
+def highlights() -> dict:
+    """Reliable vs Optimized, 31 questions: correct outcomes, output tokens saved, answers with no model call."""
+    s = v6_data.load()
+    o, r = s.arms["optimized"], s.arms["reliable"]
+    return {"correct": r["correct_auto"]["n"], "of": r["correct_auto"]["d"],
+            "fewer_tokens": 1 - r["output_tokens"] / o["output_tokens"], "zero_call": r["zero_call"],
+            "o_tokens": o["output_tokens"], "r_tokens": r["output_tokens"], "o_correct": o["correct_auto"]["n"],
+            "wrong_o": o["incorrect_releases"]["n"], "wrong_r": r["incorrect_releases"]["n"]}
 
-run_dir = st.selectbox("Saved run (newest first)", runs, format_func=lambda p: p.name, key="run")
+
 try:
-    summary, pairs = bd.load_run(run_dir)  # reads only the selected run
-except bd.RunError as e:
-    st.error(f"Cannot show this run: {e}")
-    st.stop()
-
-# ---- run overview ---------------------------------------------------------------------------------
-st.header(f"Run {summary['run_id']}")
-if summary.get("fixture"):
-    st.warning("**Offline fixture** — model replies, token counts and costs are scripted fixture data, "
-               "and latency measures local code execution only (no network or model).")
-c = st.columns(4)
-c[0].metric("Mode", summary.get("mode", "?"))
-c[1].metric("Split", summary.get("split", "?"))
-c[2].metric("Questions", len(pairs))
-c[3].metric("Code revision", str(summary.get("code_revision", "unknown"))[:7])
-if summary.get("code_dirty") is True:
-    c[3].caption("recorded with uncommitted changes")
-
-# ---- arms side by side (saved summary) -------------------------------------------------------------
-st.subheader("Adaptive vs always-large on the same questions")
-arms = summary["arms"]
-
-
-def _ms(v):
-    return f"{v:.3f}" if isinstance(v, (int, float)) else "unavailable"
-
-
-table = pd.DataFrame({
-    ARM_LABEL[a]: [
-        bd.fmt_rate(arms[a].get("correct"), arms[a].get("questions")),
-        bd.fmt_rate(arms[a].get("answered"), arms[a].get("questions")),
-        _ms(arms[a].get("latency_ms_median")),
-        bd.fmt_arm_cost(arms[a]),
-        str(arms[a].get("model_calls")),
-        str(arms[a].get("escalations")),
-    ] for a in bd.ARMS
-}, index=["Correct (of all questions)", "Answered (of all questions)", "Median latency (ms)",
-          "Estimated total cost (USD)", "Model calls", "Escalations"])
-st.table(table)
-incomplete = [a for a in bd.ARMS if bd.cost_incomplete(arms[a])]
-if incomplete:
-    why = " ".join(f"{ARM_LABEL[a]}: {'; '.join(bd.cost_gaps(arms[a])) or 'unknown charges'}." for a in incomplete)
-    st.warning(f"**Cost comparison unavailable.** Some calls have unknown cost. {why} \"Unpriced\" means the model "
-               "has no configured rates. \"Usage unavailable\" means the provider did not supply all token counts "
-               "needed to estimate this call's cost (partial usage, or none, as after a timeout). The known-cost "
-               "subtotal leaves those calls out: a lower subtotal is not a saving.")
-
-paired = summary["paired"]  # load_run() guarantees all four recorded counts
-st.caption("Paired correctness: how many questions each arm got right")
-st.bar_chart(pd.DataFrame({"questions": [paired[b] for b in bd.PAIRED]},
-                          index=["Both right", "Only adaptive", "Only always-large", "Both missed"]))
-
-# ---- one question, both arms ------------------------------------------------------------------------
-st.subheader("Question detail")
-texts = bd.question_texts(summary)
-row_id = st.selectbox("Question ID", list(pairs), key="question")
-if row_id in texts:
-    st.markdown(f"**Question:** {texts[row_id]}")
+    h = highlights()
+except v6_data.V6Error as e:  # unverified evidence: no figure is shown
+    st.caption(f"Performance highlights unavailable: the packaged evidence could not be verified ({e}).")
 else:
-    st.caption("Question text unavailable: the dataset file no longer matches this run's recorded version.")
-
-for col, arm in zip(st.columns(2), bd.ARMS):
-    rec = pairs[row_id][arm]
-    score = rec.get("score", {})
-    with col:
-        st.markdown(f"### {ARM_LABEL[arm]}")
-        st.markdown(f"**Released:** {'Yes' if rec.get('released') else 'No'} &nbsp;·&nbsp; "
-                    f"**Status:** `{rec.get('status')}`")
-        if rec.get("released") and rec.get("answer") is not None:
-            st.code(rec["answer"], language=None)
-        else:
-            st.info("No answer released")
-        st.markdown(f"**Scorer verdict:** {VERDICT.get(score.get('status'), score.get('status'))}")
-        st.caption(f"Scorer reason: {score.get('reason', '')}")
-        tiers = " → ".join(rec.get("tiers") or []) or "none"
-        stop = rec.get("stop_code") or "none"
-        why = rec.get("error") or rec.get("stop_reason")
-        st.markdown(
-            f"- **Model tiers called:** {tiers}\n"
-            f"- **Model calls:** {rec.get('model_calls')} &nbsp; **Escalations:** {rec.get('escalations')}\n"
-            f"- **Stop code:** `{stop}`" + (f" — {why}" if why else "") + "\n"
-            f"- **Latency:** {_ms(rec.get('latency_ms'))} ms\n"
-            f"- **Tokens:** {rec.get('input_tokens')} in / {rec.get('output_tokens')} out "
-            f"({rec.get('output_tokens_charged')} charged to the budget)\n"
-            f"- **Estimated cost:** {bd.fmt_arm_cost(rec)}")
+    st.html(
+        '<section aria-label="Highlights"><div class="nr-hl">'
+        f'<div class="nr-hl-i"><div class="nr-hl-v">{h["correct"]}<em>/</em>{h["of"]}</div>'
+        f'<p class="nr-hl-k">correct outcomes with the Reliable profile (Optimized: {h["o_correct"]}/{h["of"]})</p></div>'
+        f'<div class="nr-hl-i"><div class="nr-hl-v">{round(100 * h["fewer_tokens"])}<em>%</em></div>'
+        f'<p class="nr-hl-k">fewer output tokens ({h["r_tokens"]:,} vs {h["o_tokens"]:,})</p></div>'
+        f'<div class="nr-hl-i"><div class="nr-hl-v">{h["zero_call"]}</div>'
+        '<p class="nr-hl-k">answers delivered without any model call</p></div>'
+        '</div>'
+        f'<p class="nr-hl-foot">From the recorded 31-question Reliability study: Reliable vs Optimized NeuroRoute profiles, '
+        f'one paired live run, automated grading (wrong releases {h["wrong_r"]} vs {h["wrong_o"]}). A development study, '
+        'not a general accuracy claim. <a class="nr-link2" href="Performance?section=reliability" target="_self">'
+        'See the evidence →</a></p></section>')

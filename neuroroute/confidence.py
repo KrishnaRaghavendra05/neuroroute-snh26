@@ -38,9 +38,14 @@ import json
 import re
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 
+from neuroroute import coverage, factcheck, money_claims, reliability
 from neuroroute.models.gateway import Gateway
 from neuroroute.schemas import (ConfidenceAssessment, Message, Passage, Tier, ToolResult, Trace,
                                 TraceStep, Verdict)
+
+# Calculator step output when the question is a calculation the calculator could not interpret
+# (ToolResult.error_kind unsupported_calculation): the model answers; no calculator result backs it.
+UNSUPPORTED_CALC_PREFIX = "calculator could not interpret this calculation"
 
 BASE = 0.5
 ACCEPT_THRESHOLD = 0.5
@@ -61,11 +66,27 @@ WEIGHTS = {
     "audio_contradicts": -0.4,
     "audio_unclear": -0.2,
     "output_truncated": -0.4,
+    "reference_check": 0.0,  # marker: the verifier's "supported" was against a matched reference passage
+    # Trusted local reference (neuroroute.tools.facts): the draft against a source-linked record.
+    "reference_agrees": +0.3,
+    "reference_contradicts": -0.4,
+    "reference_unclear": -0.2,
+    # Knowledge check (neuroroute.factcheck): a different model's own answer agrees. Secondary evidence only.
+    "independent_agrees": +0.2,
+    "independent_unverified_detail": -0.2,   # direct answer agrees; other claims unverified (re-draft concisely)
+    # Evidence coverage (neuroroute.coverage, knowledge_checks only): what the draft answers, part by part.
+    "coverage_complete": +0.3,      # every part backed by a trusted record or tool result, nothing extra
+    "coverage_partial": +0.1,       # local evidence for some parts; the rest open-ended or independently agreed
+    "coverage_missing": -0.2,       # a requested part is not answered (or not with the evidence's answer)
+    "coverage_contradicted": -0.4,  # a part contradicts its trusted record or tool result
+    "coverage_unrequested": -0.2,   # names or numbers nothing backs and no part asked for
 }
 OVERRIDES = {"calc_contradicts", "calc_unclear", "citation_invented",
              "verifier_contradicted", "verifier_insufficient_evidence",
              "vision_contradicts", "vision_unclear", "audio_contradicts", "audio_unclear",
-             "output_truncated"}
+             "output_truncated", "reference_contradicts", "reference_unclear",
+             "coverage_missing", "coverage_contradicted", "coverage_unrequested",
+             "independent_unverified_detail"}
 
 # ---- provider-reported truncation ---------------------------------------------------------
 # Only an explicit finish_reason "length" counts: the provider says generation stopped at the
@@ -106,6 +127,21 @@ def to_decimal(text: str) -> Decimal | None:
         return None
 
 
+def calculator_unit(output: str) -> str:
+    """The unit of the calculator's result: "$" for a money amount ("total = $265 (...)", "$1,450 × 3 =
+    $4,350"), else "". Read from the result itself, so the draft is read as a money answer only when the
+    calculator's answer is money."""
+    m = RE_CALC_RESULT.search(output)
+    return "$" if m and "$" in m.group("n") else ""
+
+
+def calculator_label(output: str) -> str:
+    """What the calculator computed, when it says so: "total", "sale price", "change" ("" for a bare
+    expression such as "1847 × 392 = 724024"). Reported in the reasons only; it never selects a number."""
+    m = re.match(r"\s*([a-z][a-z ]*?)\s*[=≈]", output)
+    return m.group(1) if m else ""
+
+
 def calculator_result(output: str) -> tuple[Decimal, bool] | None:
     """(value, exact) from a calculator output like '1847 × 392 = 724024' or '$1,450 × 3 = $4,350 (...)'."""
     m = RE_CALC_RESULT.search(output)
@@ -129,6 +165,14 @@ RE_STRONG = re.compile(r"\*\*|__|`")
 RE_EMPHASIS = re.compile(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])")
 
 
+# A number named as an identifier ("reference number 724024", "order #12", "membership number: 265") is never
+# a numeric conclusion: it is blanked before the plain-arithmetic reader looks for one.
+RE_IDENTIFIER = re.compile(
+    r"\b(?:reference|ref|order|invoice|account|membership|member|confirmation|receipt|serial|tracking|booking|"
+    r"transaction|customer|ticket|phone|room|seat|zip|pin)\s+(?:number|id|code|#)?\s*(?:is|was|:)?\s*#?\s*\d[\d,]*"
+    r"|#\s*\d[\d,]*", re.I)
+
+
 def plain_text(draft: str) -> str:
     """The draft without markdown emphasis, inline code marks or citation markers."""
     return RE_EMPHASIS.sub(r"\1", RE_STRONG.sub("", RE_CITATION.sub("", draft)))
@@ -142,9 +186,11 @@ def draft_conclusion(draft: str) -> tuple[Decimal | None, str]:
     offered as alternatives ("X or Y") are ambiguous; otherwise the last number
     after a conclusion phrase ("answer is", "total", "=") wins; otherwise the
     sentence must state one distinct number. Markdown emphasis and citation
-    markers are removed first, and "sum/product/difference/quotient of N"
-    names an operand, never the conclusion."""
-    for sentence in reversed([s for s in RE_SENTENCE_END.split(plain_text(draft).strip()) if s]):
+    markers are removed first, a number named as an identifier ("reference
+    number 724024") is ignored, and "sum/product/difference/quotient of N"
+    names an operand, never the conclusion. Money results are read by
+    money_claims.money_conclusion instead."""
+    for sentence in reversed([s for s in RE_SENTENCE_END.split(RE_IDENTIFIER.sub(" ", plain_text(draft)).strip()) if s]):
         values = [v for v in (to_decimal(n) for n in RE_NUM.findall(sentence)) if v is not None]
         if not values:
             continue
@@ -614,6 +660,7 @@ REFERENCE_VERIFIER_SYSTEM = (
     '{"verdict": "supported" | "contradicted" | "insufficient_evidence", "reason": "<one sentence>"}'
 )
 REFERENCE_CHECK = "reference"  # PlanStep.args["against"] on a source-backed verify step
+CROSS_CHECK = reliability.CROSS_CHECK  # PlanStep.args["against"] on an opt-in fact-policy cross-check
 
 
 def verifier_messages(query: str, draft: str, passages: list[Passage],
@@ -664,6 +711,9 @@ def parse_verdict(text: str) -> tuple[Verdict, str]:
 
 # ---- assessment --------------------------------------------------------------------------
 
+INDEPENDENT_CHECK = "independent_answer"  # reliability.INDEPENDENT: the knowledge check's own answer
+
+
 def draft_step(trace: Trace, attempt: int | None = None) -> TraceStep | None:
     """The successful model step for `attempt`, or the latest successful one
     when attempt is None (legacy traces have a single model step)."""
@@ -696,12 +746,22 @@ def assess(trace: Trace, attempt: int | None = None) -> ConfidenceAssessment | N
         signals.append("output_truncated")
         reasons.append(f"incomplete draft: it {truncation_note(model_step)}; a cut-off draft is never released")
 
-    calc = next((s for s in trace.steps if s.step.kind == "tool" and s.step.tool == "calculator"
-                 and s.status == "ok"), None)
+    # A compound question under knowledge checks is judged part by part (evidence coverage, below): a whole-
+    # question tool result or record answers one part at most, so it never decides the draft on its own.
+    knowledge_on = reliability.knowledge_enabled(trace.plan)
+    compound = knowledge_on and len(coverage.question_parts(trace.query)) > 1
+    calc = None if compound else next((s for s in trace.steps if s.step.kind == "tool"
+                                       and s.step.tool == "calculator" and s.status == "ok"), None)
     if calc is not None and (expected := calculator_result(calc.output)) is not None:
         value, exact = expected
-        claimed, how = (range_count_conclusion(draft) if RE_RANGE_COUNT_OUTPUT.match(calc.output)
-                        else draft_conclusion(draft))
+        if RE_RANGE_COUNT_OUTPUT.match(calc.output):
+            claimed, how = range_count_conclusion(draft)
+        elif calculator_unit(calc.output) == "$":  # money word problem: read the draft's final payable amount
+            claimed, how = money_claims.money_conclusion(plain_text(draft))
+            label = calculator_label(calc.output)
+            how = f"{how}; calculator computed the {label}" if label else how
+        else:
+            claimed, how = draft_conclusion(draft)
         agrees = None if claimed is None else numbers_agree(claimed, value, exact)
         if claimed is None:
             signals.append("calc_unclear")
@@ -745,6 +805,27 @@ def assess(trace: Trace, attempt: int | None = None) -> ConfidenceAssessment | N
             signals.append("audio_contradicts")
             reasons.append(f"audio mismatch: draft says '{claimed}' but the RMS measurement gave '{level}'")
 
+    ref_fact = None if compound else trusted_reference_step(trace)
+    if ref_fact is not None:
+        outcome, how = reference_agreement(ref_fact.evidence, draft)
+        ev = ref_fact.evidence
+        signals.append(f"reference_{outcome}")
+        src = f"trusted reference {ev.record_id} ({ev.source_name}, retrieved {ev.retrieved})"
+        reasons.append({"agrees": f"source-backed: {how}; {src}",
+                        "contradicts": f"contradicts the trusted reference: {how}; {src}",
+                        "unclear": f"not confirmed by the trusted reference: {how}; {src}"}[outcome])
+        if ev.assumptions:
+            reasons.append(f"the reference answer assumes: {'; '.join(ev.assumptions)}")
+
+    cov_record = cov_label = None
+    coverage_withheld = False
+    if knowledge_on:
+        cov = coverage.assess(trace.query, draft, ref_fact.evidence if ref_fact is not None else None)
+        if cov is not None:
+            cov_record, cov_signals, cov_reasons, coverage_withheld, cov_label = coverage_decision(trace, cov)
+            signals += cov_signals
+            reasons += cov_reasons
+
     retrieved = [s.source for s in trace.steps if s.step.kind == "retrieval" and s.status == "ok" and s.source]
     if retrieved:
         cited = cited_sources(draft)
@@ -759,22 +840,42 @@ def assess(trace: Trace, attempt: int | None = None) -> ConfidenceAssessment | N
             signals.append("citation_missing")
             reasons.append(f"draft does not cite the retrieved source {', '.join(retrieved)}")
 
-    verify = next((s for s in trace.steps if s.step.kind == "verify" and s.attempt == model_step.attempt), None)
+    # The attempt's verify step: the last one recorded (a provider fallback follows the call that failed).
+    # The knowledge check's independent answer is separate evidence, never a verdict on the draft.
+    verify = next((s for s in reversed(trace.steps) if s.step.kind == "verify" and s.attempt == model_step.attempt
+                   and s.step.args.get("against") != INDEPENDENT_CHECK), None)
     verdict = verifier_model = None
-    verification_incomplete = source_rejected = False
+    verification_incomplete = source_rejected = cross_rejected = False
     ref = reference_lookup(trace)
     unreferenced = against_reference(verify) and (ref is None or ref.status != "ok")
     if unreferenced:  # nothing to verify against: the check made no call and certifies nothing
         reasons.append(f"not source-verified: {ref.output if ref is not None and ref.output else 'no reference lookup ran'}; "
                        "this answer comes from the model's own knowledge and was not checked against a source")
         verify = None
+    cross = verify is not None and verify.step.args.get("against") == CROSS_CHECK
+    if cross and verify.step.args.get("replaces") == REFERENCE_CHECK:
+        reasons.append(f"not source-verified: {ref.output if ref is not None and ref.output else 'no reference lookup ran'}")
+    if cross and verify.status == "skipped":  # optional check that did not run: nothing certified, nothing withheld
+        reasons.append(verify.error or "not cross-checked")
+        verify = None
     if verify is not None:
         verifier_model = verify.model
         if verify.status == "ok" and verify.verdict and not length_limited(verify):
             verdict = verify.verdict
             _, why = parse_verdict(verify.output)  # already validated by the executor
-            signals.append(f"verifier_{verdict}")
-            if against_reference(verify):
+            if cross:
+                if verdict == "supported":
+                    signals.append("verifier_supported")
+                    reasons.append(f"cross-checked by another model ({verify.model}), which agreed: {why} "
+                                   "(another model's agreement is not independent proof)")
+                else:
+                    cross_rejected = True
+                    reasons.append(f"cross-check: another model ({verify.model}) says {verdict}: {why}; with no source "
+                                   "or tool to settle it, the draft is withheld as insufficient information")
+            elif against_reference(verify):
+                signals.append(f"verifier_{verdict}")
+                if verdict == "supported":
+                    signals.append("reference_check")
                 urls = f" ({'; '.join(ref.source_urls)})" if ref.source_urls else ""
                 reasons.append(f"source check: verifier {verify.model} says {verdict} against the reference "
                                f"{ref.source}{urls}: {why}")
@@ -783,29 +884,296 @@ def assess(trace: Trace, attempt: int | None = None) -> ConfidenceAssessment | N
                     reasons.append("withheld rather than regenerated: the reference does not support every "
                                    "material claim in the draft")
             else:
+                signals.append(f"verifier_{verdict}")
                 reasons.append(f"verifier {verify.model} says {verdict}: {why}")
         else:
             verification_incomplete = True
             why = verify.error or (f"verifier reply {truncation_note(verify)}" if length_limited(verify)
                                    else verify.status)
-            reasons.append(f"high-risk draft not verified: {why}")
+            reasons.append(f"{'cross-check' if cross else 'high-risk draft'} not verified: {why}")
 
-    if calc is None and vis is None and aud is None and not retrieved and verify is None and not unreferenced:
-        reasons.append("no independent evidence for this answer; accepted on a single call")
+    if uninterpreted_calculation(trace) is not None:
+        reasons.append("not calculator-verified: the calculator could not interpret this calculation, so the "
+                       "arithmetic in the answer is the model's own")
+    tool_ok = calc is not None or vis is not None or aud is not None or ref_fact is not None
+
+    # Knowledge check (NR_FACT_POLICY=knowledge_checks): the plan REQUIRES a different model's own answer for a
+    # knowledge-dependent question unless trusted evidence backs the draft. Only agreement releases the draft;
+    # any other outcome, or a check that could not complete, withholds it. Success is never assumed.
+    knowledge_withheld = independent = False
+    if independent_required(trace) and not tool_ok and not retrieved and not compound:
+        ind = independent_step(trace)
+        outcome, how = independent_outcome(trace, draft)
+        if outcome == "agree":
+            signals.append("independent_agrees")
+            independent = True
+            reasons.append(f"cross-checked independently by another model ({ind.model}), which did not see "
+                           f"the draft: {how} (agreement between models is secondary evidence, not a source)")
+        elif outcome == "unverified_detail":
+            # The direct answer agrees, but the draft asserts more than the check establishes. Not a
+            # contradiction: one concise re-draft within the budget (the reason tells it what to drop), else
+            # nothing is released. The extra claims are never certified.
+            signals.append("independent_unverified_detail")
+            reasons.append(f"required independent check: {how}")
+        else:
+            knowledge_withheld = True
+            reasons.append(f"required independent check {outcome}: {how}; with no trusted source to settle it, "
+                           "the draft is withheld as insufficient information")
+    if not tool_ok and not retrieved and verify is None and not unreferenced and not independent and not compound:
+        attempts = sum(1 for s in trace.steps if s.step.kind == "model" and s.status in ("ok", "failed"))
+        earlier = attempts - 1
+        reasons.append("no independent evidence for this answer" + ("; accepted on a single call" if earlier <= 0
+                       else f"; checked after {earlier} earlier attempt{'s' if earlier > 1 else ''} "
+                            f"{'were' if earlier > 1 else 'was'} rejected"))
+
+    # Opt-in fact policy (neuroroute.reliability): direct answers only (no tool result or source behind them).
+    policy_withheld = False
+    if reliability.enabled(trace.plan) and not tool_ok and not retrieved:
+        if (hit := reliability.explicit_uncertainty(draft)):
+            policy_withheld = True
+            reasons.append(f"the draft says it is not sure ('{hit}'): withheld as insufficient information")
+        elif (hit := reliability.conflicting_claims(draft)):
+            policy_withheld = True
+            reasons.append(f"the draft gives conflicting answers ('{hit}'): withheld as insufficient information")
+        if (hit := reliability.time_sensitive(trace.query)):
+            reasons.append(f"time-sensitive question ('{hit}'): the answer comes from model knowledge that may be "
+                           "out of date and was not checked against a current source")
 
     s = round(min(1.0, max(0.0, BASE + sum(WEIGHTS[x] for x in signals))), 2)
     if "output_truncated" in signals:  # retry within budget; a missing verdict on it is moot
         decision = "escalate"
     elif verification_incomplete:
         decision = "withhold"
-    elif source_rejected:  # contradicted or unsettled by the reference: never released, not retried
+    elif source_rejected or cross_rejected or policy_withheld or knowledge_withheld or coverage_withheld:
         decision = "withhold"
     elif any(x in OVERRIDES for x in signals) or s < ACCEPT_THRESHOLD:
         decision = "escalate"
     else:
         decision = "accept"
+    if decision != "accept":  # "accepted on a single call" only describes a draft that was accepted
+        reasons = [r.replace("; accepted on a single call", "; decided on a single call (not accepted)") for r in reasons]
+    label = cov_label if (cov_label and decision == "accept") else evidence_label(decision, signals, cross or independent)
+    if cov_record is not None:
+        cov_record = cov_record.model_copy(update={"complete": decision == "accept" and cov_record.complete})
     return ConfidenceAssessment(score=s, threshold=ACCEPT_THRESHOLD, decision=decision, reasons=reasons,
-                                verifier_verdict=verdict, verifier_model=verifier_model)
+                                verifier_verdict=verdict, verifier_model=verifier_model,
+                                evidence=label, coverage=cov_record)
+
+
+def coverage_decision(trace: Trace, cov) -> tuple:
+    """(EvidenceCoverage record, signals, reasons, withheld, evidence label or None) for one draft's coverage
+    (neuroroute.coverage). Compound question: each part on its own evidence. A part with a trusted record or tool
+    result must give its answer; a factual part with none needs the independent check's agreement for THAT part;
+    an open-ended part only needs answering. Single-part question backed by a record: only extra claims count."""
+    from neuroroute.schemas import EvidenceCoverage, PartCoverage
+
+    signals: list[str] = []
+    reasons: list[str] = []
+    withheld = False
+    checks = part_checks(trace, cov) if cov.compound else {}
+    # A plan with a mandatory verify step (high-risk or source-checked question) gets no independent check
+    # (planning.knowledge_aware): its verifier, which reads the whole draft, decides those parts (block above).
+    verifier = trace.plan is not None and any(s.kind == "verify" for s in trace.plan.steps)
+    recs = []
+    for i, r in enumerate(cov.parts, 1):
+        name = f"part {i} ('{r.part.text}')" if cov.compound else "the answer"
+        check = None
+        if not cov.compound:
+            pass  # the trusted-reference block above judged the answer itself
+        elif r.status == "contradicted":
+            signals.append("coverage_contradicted")
+            reasons.append(f"{name} contradicts its evidence: {r.detail}")
+        elif r.status in ("missing", "unsupported"):
+            signals.append("coverage_missing")
+            reasons.append(f"incomplete answer: {name} is not answered ({r.detail}); every requested part needs "
+                           "an answer")
+        elif r.status == "addressed" and r.part.needs_evidence and verifier and independent_step(trace) is None:
+            check = "verifier"
+            reasons.append(f"{name}: no local source; the plan's verifier checks the whole draft (see above)")
+        elif r.status == "addressed" and r.part.needs_evidence:
+            check, how = checks.get(r.part.text, ("not_run", "the required independent check did not run"))
+            if check == "agree":
+                reasons.append(f"{name}: cross-checked independently by another model, which did not see the draft: "
+                               f"{how} (agreement between models is secondary evidence, not a source)")
+            else:
+                withheld = True
+                reasons.append(f"{name}: required independent check {check}: {how}; no trusted source covers this "
+                               "part, so the draft is withheld as insufficient information")
+        elif r.status == "addressed":
+            reasons.append(f"{name}: open-ended, answered by the model (no factual claim in it needs evidence)")
+        else:
+            reasons.append(f"{name}: source-backed: {r.detail} ({r.part.label})")
+        recs.append(PartCoverage(part=r.part.text, evidence=r.part.label or None, needs_evidence=r.part.needs_evidence,
+                                 status=r.status, check=check, detail=r.detail))
+    if cov.unrequested:
+        signals.append("coverage_unrequested")
+        reasons.append("the draft adds claims that no requested part asks for and no evidence backs ("
+                       + "; ".join(f"'{u[:80]}'" for u in cov.unrequested[:3])
+                       + "); a trusted record never validates other claims, so answer only what was asked")
+    label = None
+    complete = not signals and not withheld
+    if cov.compound and complete:
+        if all(r.status == "supported" for r in cov.parts):
+            signals.append("coverage_complete")
+            label = ("retrieved_evidence" if any(r.part.source == coverage.REF_TOOL for r in cov.parts)
+                     else "tool_evidence")
+        else:
+            signals.append("coverage_partial")
+            label = "partial_evidence" if any(r.status == "supported" for r in cov.parts) else "model_cross_check"
+    record = EvidenceCoverage(compound=cov.compound, parts=recs, unrequested=list(cov.unrequested), complete=complete)
+    return (record if cov.compound or cov.unrequested else None), signals, reasons, withheld, label
+
+
+def part_checks(trace: Trace, cov) -> dict[str, tuple[str, str]]:
+    """{part text: (KnowledgeCheckOutcome, detail)} for the addressed factual parts, from the one independent
+    check that answered them (executor.run_independent with parts)."""
+    need = cov.needing_check()
+    if not need:
+        return {}
+    ind = independent_step(trace)
+    if ind is None:
+        return {r.part.text: ("not_run", "the required independent check did not run") for r in need}
+    if ind.status != "ok":
+        outcome = ind.check_outcome or ("budget_exhausted" if ind.status == "budget_exhausted" else "provider_error")
+        return {r.part.text: (outcome, ind.error or f"not cross-checked: {ind.status}") for r in need}
+    asked = list(ind.step.args.get("parts") or [])
+    try:
+        answers = factcheck.parse_parts(ind.output, len(asked)) if asked else [factcheck.parse(ind.output)]
+    except factcheck.MalformedAnswer as e:
+        return {r.part.text: ("malformed", f"not cross-checked: {e}") for r in need}
+    out = {}
+    first = cov.parts[0].part if cov.parts else None
+    for r in need:
+        if r.part.text not in asked:
+            out[r.part.text] = ("not_run", "the independent check did not answer this part")
+            continue
+        # "... and who first isolated it?": the element "it" names is the part's subject, not a candidate answer
+        resolved = coverage._resolve_pronoun(r.part.text, first) if first is not None and r.part is not first else None
+        query = f"{trace.query} {resolved}" if resolved else trace.query
+        out[r.part.text] = factcheck.compare(query, r.text, answers[asked.index(r.part.text)])
+    return out
+
+
+def evidence_label(decision: str, signals: list[str], cross: bool = False) -> str:
+    """What backs a draft (schemas.EvidenceLabel). Descriptive: it never changes the decision. A verifier's
+    agreement is a model cross-check, never evidence of the same standing as a tool result or a source."""
+    if decision != "accept":
+        return "insufficient_information"
+    if any(x in signals for x in ("calc_agrees", "vision_agrees", "audio_agrees")):
+        return "tool_evidence"
+    if "reference_agrees" in signals:  # a source-linked record in a trusted local collection
+        return "retrieved_evidence"
+    if "independent_agrees" in signals:
+        return "model_cross_check"
+    if "citation_matches" in signals or ("verifier_supported" in signals and not cross and "reference_check" in signals):
+        return "retrieved_evidence"
+    if "verifier_supported" in signals:
+        return "model_cross_check"
+    return "unverified_model_knowledge"
+
+
+TRUSTED_REFERENCE = "trusted_reference"  # neuroroute.tools.facts.TOOL_NAME
+
+
+def trusted_reference_step(trace: Trace) -> TraceStep | None:
+    """The trusted-reference tool step that matched a source-linked record, if any."""
+    return next((s for s in trace.steps if s.step.kind == "tool" and s.step.tool == TRUSTED_REFERENCE
+                 and s.status == "ok" and s.evidence is not None), None)
+
+
+def independent_step(trace: Trace) -> TraceStep | None:
+    """The knowledge check's independent-answer step (question-level: it covers every attempt)."""
+    return next((s for s in reversed(trace.steps) if s.step.kind == "verify"
+                 and s.step.args.get("against") == INDEPENDENT_CHECK), None)
+
+
+def independent_required(trace: Trace) -> bool:
+    """The plan requires an independent answer (planning.knowledge_aware) unless trusted evidence backs the draft."""
+    return trace.plan is not None and trace.plan.knowledge_check == INDEPENDENT_CHECK
+
+
+def independent_outcome(trace: Trace, draft: str) -> tuple[str, str]:
+    """(KnowledgeCheckOutcome, detail) of the required independent check against this draft."""
+    ind = independent_step(trace)
+    if ind is None:
+        return "not_run", "not cross-checked: the required independent check did not run"
+    if ind.status != "ok":
+        return (ind.check_outcome or ("budget_exhausted" if ind.status == "budget_exhausted" else "provider_error"),
+                ind.error or f"not cross-checked: {ind.status}")
+    try:
+        answer = factcheck.parse(ind.output)
+    except factcheck.MalformedAnswer as e:
+        return "malformed", f"not cross-checked: {e}"
+    return factcheck.compare(trace.query, draft, answer, enumeration=enumeration_check(trace))
+
+
+def enumeration_check(trace: Trace) -> bool:
+    """EXPERIMENTAL knowledge_checks_scoped: an enumeration question's independent answer is a list (asked for as
+    one, and compared item by item)."""
+    scope = trace.estimate.answer_scope if trace.estimate is not None else None
+    return reliability.scope_checks(trace.plan) and scope is not None and scope.scope == "enumeration"
+
+
+def knowledge_verification(trace: Trace):
+    """The trace's KnowledgeVerification record (None unless the plan required a knowledge check)."""
+    from neuroroute.schemas import KnowledgeVerification
+
+    if not independent_required(trace):
+        return None
+    released = trace.status == "complete"
+    stop = None if released else (trace.stop_reason or trace.stop_code or trace.status)
+    cov = trace.assessment.coverage if trace.assessment is not None else None
+    if cov is not None and cov.compound:  # judged part by part (evidence coverage)
+        checks = [p.check for p in cov.parts if p.check and p.check != "verifier"]
+        bad = next((c for c in checks if c != "agree"), None)
+        gaps = [p for p in cov.parts if p.status in ("missing", "unsupported", "contradicted")]
+        outcome = bad or ("incomplete" if gaps or cov.unrequested else "agree" if checks else "trusted_evidence")
+        detail = "; ".join(f"part {i} ('{p.part}'): {p.status}" + (f", independent check {p.check}" if p.check else "")
+                           for i, p in enumerate(cov.parts, 1))
+        if cov.unrequested:
+            detail += f"; unrequested claims: {len(cov.unrequested)}"
+        method = "independent_answer" if checks or independent_step(trace) is not None else "trusted_reference"
+        return KnowledgeVerification(required=True, method=method, outcome=outcome, detail=detail,
+                                     released=released, stop_reason=stop)
+    ref = trusted_reference_step(trace)
+    if ref is not None:
+        return KnowledgeVerification(required=True, method="trusted_reference", outcome="trusted_evidence",
+                                     detail=f"trusted reference {ref.evidence.record_id}; no independent check needed",
+                                     released=released, stop_reason=stop)
+    if any(s.step.kind == "retrieval" and s.status == "ok" and s.source for s in trace.steps):
+        return KnowledgeVerification(required=True, method="retrieved_source", outcome="trusted_evidence",
+                                     detail="a retrieved source backs the answer; no independent check needed",
+                                     released=released, stop_reason=stop)
+    latest = draft_step(trace)
+    outcome, detail = independent_outcome(trace, latest.output if latest is not None else "")
+    return KnowledgeVerification(required=True, method="independent_answer", outcome=outcome, detail=detail,
+                                 released=released, stop_reason=stop)
+
+
+def reference_agreement(ev, draft: str) -> tuple[str, str]:
+    """("agrees" | "contradicts" | "unclear", how): the draft against a trusted reference record.
+    Entities: the first non-negated name/symbol of the collection the draft gives. Numbers: the draft's
+    numeric conclusion, at the precision the draft states (a rounded conversion agrees if it rounds right)."""
+    from neuroroute.tools import facts
+
+    if ev.answer_kind == "entity":
+        return facts.check_entity(ev, draft)
+    claimed, how = draft_conclusion(draft)
+    if claimed is None:
+        return "unclear", f"the reference gives {ev.answer}, but {how}"
+    actual, exact = facts.precise_value(ev)     # the exact conversion, not the rounded display
+    agrees = numbers_agree(claimed, actual, exact and _places(actual) == 0)
+    if agrees is None:
+        return "unclear", f"the draft concludes {claimed}, too coarse to check against the reference's {ev.value}"
+    if agrees:
+        return "agrees", f"the draft's conclusion {claimed} matches the reference ({ev.answer})"
+    return "contradicts", f"the draft concludes {claimed}, but the reference gives {ev.answer}"
+
+
+def uninterpreted_calculation(trace: Trace) -> TraceStep | None:
+    """The calculator step that could not interpret the question (the model answered on its own arithmetic)."""
+    return next((s for s in trace.steps if s.step.kind == "tool" and s.step.tool == "calculator"
+                 and s.status == "not_applicable" and s.output.startswith(UNSUPPORTED_CALC_PREFIX)), None)
 
 
 def score(trace: Trace, attempt: int | None = None) -> float:

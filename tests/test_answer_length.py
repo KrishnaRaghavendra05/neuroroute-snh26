@@ -21,7 +21,7 @@ from streamlit.testing.v1 import AppTest
 
 from neuroroute.api import app, get_gateway_provider
 from neuroroute.config import Settings, spec_for
-from neuroroute.executor import LENGTH_INSTRUCTIONS
+from neuroroute.executor import LENGTH_INSTRUCTIONS, SYSTEM_PROMPT
 from neuroroute.models.gateway import Gateway, ProviderReply
 from neuroroute.tools.retrieval import LocalRetriever
 
@@ -107,7 +107,8 @@ def test_explanatory_question_cap_per_mode(client, mode, cap, total):
     assert [s["kind"] for s in t["plan"]["steps"]] == ["model"]  # detail adds no tools
     assert t["estimate"]["long_form"] == "Why" and t["estimate"]["level"] == "easy"
     system = prov.calls[0]["system"]
-    assert (LENGTH_INSTRUCTIONS[mode] in system) if mode != "auto" else (system.endswith("use them as given."))
+    # auto adds no length instruction (changed 2026-12-07: the prompt now ends with the no-tools sentence)
+    assert (LENGTH_INSTRUCTIONS[mode] in system) if mode != "auto" else (system == SYSTEM_PROMPT)
 
 
 def test_detailed_retry_after_a_full_length_cut_off_gets_the_same_cap(client):
@@ -255,13 +256,13 @@ def test_selector_changes_send_nothing_and_detailed_submits_once(live):
     assert posts == [{"query": HANUMAN, "answer_length": "detailed"}]
     assert [c["max_tokens"] for c in prov.calls] == [2048]
     assert at.success[0].value == f"**Answer:** {STORY}"
-    assert at.markdown[1].value == ("**Answer length:** Detailed · answer cap 2,048 tokens per attempt · "
+    assert next(m.value for m in at.markdown if m.value.startswith("**Answer length:**")) == ("**Answer length:** Detailed · answer cap 2,048 tokens per attempt · "
                                     "request budget 4,096 output tokens across up to 2 calls")
     at.run()
     assert len(posts) == 1  # rerun: no second request
     at.radio(key="answer_length").set_value("Brief")
     at.run()
-    assert len(posts) == 1 and at.markdown[1].value.startswith("**Answer length:** Detailed")  # stored with result
+    assert len(posts) == 1 and next(m.value for m in at.markdown if m.value.startswith("**Answer length:**")).startswith("**Answer length:** Detailed")  # stored with result
 
 
 def test_page_default_sends_auto(live):
@@ -271,5 +272,5 @@ def test_page_default_sends_auto(live):
     at.button[0].click()
     at.run()
     assert posts == [{"query": HANUMAN, "answer_length": "auto"}] and prov.calls[0]["max_tokens"] == 512
-    assert at.markdown[1].value == ("**Answer length:** Auto · answer cap 512 tokens per attempt · "
+    assert next(m.value for m in at.markdown if m.value.startswith("**Answer length:**")) == ("**Answer length:** Auto · answer cap 512 tokens per attempt · "
                                     "request budget 1,024 output tokens across up to 2 calls")

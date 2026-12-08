@@ -16,16 +16,19 @@ class ProviderReply:
     """A provider's answer. A token count of None means the provider did not
     supply it (absent or null usage), which is not the same as an explicit 0.
     finish_reason is the provider's own stop reason when it gives one ("stop",
-    "length", ...); None = not reported (older fixtures and providers)."""
+    "length", ...); None = not reported (older fixtures and providers).
+    reasoning_tokens is the provider-reported count of hidden reasoning tokens
+    (part of output_tokens) when it reports one; the reasoning TEXT is never kept."""
 
-    __slots__ = ("text", "input_tokens", "output_tokens", "finish_reason")
+    __slots__ = ("text", "input_tokens", "output_tokens", "finish_reason", "reasoning_tokens")
 
     def __init__(self, text: str, input_tokens: int | None = 0, output_tokens: int | None = 0,
-                 finish_reason: str | None = None):
+                 finish_reason: str | None = None, reasoning_tokens: int | None = None):
         self.text = text
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
         self.finish_reason = finish_reason
+        self.reasoning_tokens = reasoning_tokens
 
 
 BOTH_COUNTS: tuple[UsageField, ...] = ("input_tokens", "output_tokens")
@@ -98,7 +101,12 @@ class Gateway:
             )
         except Exception as e:  # provider errors become data, executor decides
             cost, why = failed_call_cost(spec)
+            failure = getattr(e, "failure", None)  # sanitized diagnostics (models.provider_errors)
+            if failure is not None:
+                failure = failure.model_copy(update={"model": failure.model or spec.model,
+                                                     "max_tokens": failure.max_tokens or max_tokens})
             return ModelResult(
+                provider_error=failure,
                 tier=tier,
                 model=spec.model,
                 text="",
@@ -125,6 +133,7 @@ class Gateway:
             cost_usd=cost,
             cost_unknown_reason=why,
             finish_reason=finish if isinstance(finish, str) and finish else None,
+            reasoning_tokens=supplied_count(getattr(r, "reasoning_tokens", None)),
         )
 
 

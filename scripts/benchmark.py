@@ -22,6 +22,8 @@ Opt-in adaptive policies (the same settings as POST /ask; the baseline keeps its
   NR_TRUNCATION_RETRY=same_model_larger_cap  one same-model retry after a cut-off first answer
   NR_MEDIUM_DRAFTER=price_dominant           price-based drafter for Auto medium routes
                                              (neuroroute.drafter)
+  NR_TOKEN_POLICY=adaptive_first_call        first answer call's cap from the query's measured
+                                             workload (router.first_call_allocation)
 
 Modes: offline (default) uses OfflineFixtureProvider; every reply, token count
 and cost is FIXTURE data. live uses the Groq gateway and requires --confirm-live.
@@ -56,9 +58,11 @@ from neuroroute.estimator import estimate  # noqa: E402
 from neuroroute.executor import execute, execute_unchecked  # noqa: E402
 from neuroroute.fixtures import OfflineFixtureProvider  # noqa: E402,F401  (shared offline fixture)
 from neuroroute.models.gateway import Gateway  # noqa: E402
-from neuroroute.router import (BUDGETS, DEFAULT_ANSWER_LENGTH, DEFAULT_TRUNCATION_RETRY,  # noqa: E402
-                               LONG_FORM_MIN_CAP, TRUNCATION_RETRY_CAP, route)
-from neuroroute.schemas import MediumDrafter, TruncationRetry  # noqa: E402
+from neuroroute.planning import TOKEN_POLICY_ENV, Policies, plan_request  # noqa: E402
+from neuroroute.router import (BUDGETS, COMPLEX_FIRST_CAP, DEFAULT_ANSWER_LENGTH, DEFAULT_TOKEN_POLICY,  # noqa: E402
+                               DEFAULT_TRUNCATION_RETRY, LONG_FORM_MIN_CAP, MULTI_STEP_FIRST_CAP,
+                               TRUNCATION_RETRY_CAP, route)
+from neuroroute.schemas import MediumDrafter, TokenPolicy, TruncationRetry  # noqa: E402
 from neuroroute.schemas import ComputeBudget, Plan, PlanStep, Trace  # noqa: E402
 from neuroroute.tools.retrieval import LocalRetriever  # noqa: E402
 
@@ -100,6 +104,9 @@ class ArmOutcome:
     usage_unavailable_models: list[str] = field(default_factory=list)  # unknown: missing usage
     # Why the opt-in price-based drafter kept or moved a nominal medium route (None = not applied).
     drafter_reason: str | None = None
+    # EXPERIMENTAL adaptive first-call allocation (None = the route-cap policy recorded no allocation).
+    first_call_workload: str | None = None
+    first_call_explanation: str | None = None
     stop_reason: str | None = None
     error: str | None = None
 
@@ -131,7 +138,9 @@ def _outcome(arm: str, trace: Trace, latency_ms: float) -> ArmOutcome:
         released_length_limited=released and confidence.length_limited(confidence.draft_step(trace)),
         priced_cost_usd=trace.priced_cost_usd, unpriced_models=trace.unpriced_models,
         usage_unavailable_models=trace.usage_unavailable_models, stop_reason=trace.stop_reason,
-        drafter_reason=_drafter_reason(trace))
+        drafter_reason=_drafter_reason(trace),
+        first_call_workload=trace.plan.first_call.workload if trace.plan and trace.plan.first_call else None,
+        first_call_explanation=trace.plan.first_call.explanation if trace.plan and trace.plan.first_call else None)
 
 
 def _drafter_reason(trace: Trace) -> str | None:
@@ -141,11 +150,13 @@ def _drafter_reason(trace: Trace) -> str | None:
 
 def run_arm(arm: str, gw: Gateway, question: str, *, retriever, tools,
             truncation_retry: str = DEFAULT_TRUNCATION_RETRY,
-            medium_drafter: str = DEFAULT_MEDIUM_DRAFTER) -> ArmOutcome:
+            medium_drafter: str = DEFAULT_MEDIUM_DRAFTER,
+            token_policy: str = DEFAULT_TOKEN_POLICY) -> ArmOutcome:
     """Run one arm on one question. Only `question` reaches inference. truncation_retry
     selects the adaptive arm's policy after a cut-off first answer (default: the original);
     medium_drafter selects who drafts an eligible Auto medium route (default: medium). The
-    always-large arm never uses medium_drafter: its fixed plan replaces the model step."""
+    always-large arm never uses medium_drafter or token_policy: its fixed plan replaces the model
+    step and its budget. token_policy selects how the adaptive arm sizes its first answer call."""
     t0 = time.perf_counter()
     try:
         est = estimate(question)
@@ -153,8 +164,9 @@ def run_arm(arm: str, gw: Gateway, question: str, *, retriever, tools,
         if arm == "always_large":  # same preprocessing; one large attempt, no check or escalation
             trace = execute_unchecked(gw, question, baseline_plan(plan), retriever=retriever,
                                       tools=tools, estimate=est)
-        else:  # the POST /ask path, including its opt-in drafter step
-            plan = apply_medium_drafter(plan, medium_drafter, gw.spec)
+        else:  # the POST /ask path (neuroroute.planning), including its opt-in policies
+            plan = plan_request(est, DEFAULT_ANSWER_LENGTH, gw.spec,
+                                Policies(truncation_retry, medium_drafter, token_policy))
             trace = execute(gw, question, plan, retriever=retriever, tools=tools, estimate=est)
     except Exception as e:  # preprocessing/routing failure stays visible as a row
         latency = (time.perf_counter() - t0) * 1000
@@ -219,9 +231,19 @@ def medium_drafter_setting() -> str:
     return value
 
 
+def token_policy_setting() -> str:
+    """The adaptive arm's first-call token policy from NR_TOKEN_POLICY (same setting as POST /ask;
+    unset = route_cap). Raises ValueError for an unknown value."""
+    value = os.getenv(TOKEN_POLICY_ENV, "").strip() or DEFAULT_TOKEN_POLICY
+    if value not in get_args(TokenPolicy):
+        raise ValueError(f"{TOKEN_POLICY_ENV} must be one of {', '.join(get_args(TokenPolicy))}, got {value!r}")
+    return value
+
+
 def run_benchmark(rows: list[dict], gateways: dict[str, Gateway], *, retriever, tools=TOOLS,
                   truncation_retry: str = DEFAULT_TRUNCATION_RETRY,
-                  medium_drafter: str = DEFAULT_MEDIUM_DRAFTER) -> list[dict]:
+                  medium_drafter: str = DEFAULT_MEDIUM_DRAFTER,
+                  token_policy: str = DEFAULT_TOKEN_POLICY) -> list[dict]:
     """Both arms on every row (adaptive first, then baseline), then scoring. truncation_retry
     and medium_drafter apply to the adaptive arm only; the baseline keeps its one-call,
     512-token plan."""
@@ -231,7 +253,8 @@ def run_benchmark(rows: list[dict], gateways: dict[str, Gateway], *, retriever, 
             adaptive = arm == "adaptive"
             out = run_arm(arm, gateways[arm], row["question"], retriever=retriever, tools=tools,
                           truncation_retry=truncation_retry if adaptive else DEFAULT_TRUNCATION_RETRY,
-                          medium_drafter=medium_drafter if adaptive else DEFAULT_MEDIUM_DRAFTER)
+                          medium_drafter=medium_drafter if adaptive else DEFAULT_MEDIUM_DRAFTER,
+                          token_policy=token_policy if adaptive else DEFAULT_TOKEN_POLICY)
             s = score_eval.score_answer(row, answer=out.answer, released=out.released)  # after inference
             results.append({
                 "row_id": row["id"], "split": row["split"], "difficulty": row["difficulty"], "task": row["task"],
@@ -338,7 +361,8 @@ def write_run(results: list[dict], meta: dict, runs_dir: Path = RUNS_DIR) -> Pat
 
 def build_meta(mode: str, split: str, rows: list[dict], gateways: dict[str, Gateway],
                truncation_retry: str = DEFAULT_TRUNCATION_RETRY,
-               medium_drafter: str = DEFAULT_MEDIUM_DRAFTER) -> dict:
+               medium_drafter: str = DEFAULT_MEDIUM_DRAFTER,
+               token_policy: str = DEFAULT_TOKEN_POLICY) -> dict:
     gw = gateways["adaptive"]
     return {
         "mode": mode,
@@ -362,6 +386,11 @@ def build_meta(mode: str, split: str, rows: list[dict], gateways: dict[str, Gate
             # Who drafts an eligible Auto medium route: "medium" (original) or the opt-in
             # "price_dominant" (neuroroute.drafter; per-row reason in results drafter_reason).
             "adaptive_medium_drafter": {"policy": medium_drafter, "setting": MEDIUM_DRAFTER_ENV},
+            # How the first answer call is sized: "route_cap" (original) or the opt-in
+            # "adaptive_first_call" (per-row workload/explanation in results first_call_*).
+            "adaptive_token_policy": {"policy": token_policy, "setting": TOKEN_POLICY_ENV,
+                                      "multi_step_first_cap": MULTI_STEP_FIRST_CAP,
+                                      "complex_first_cap": COMPLEX_FIRST_CAP},
             "baseline": {"tier": BASELINE_TIER, "max_model_calls": 1, "max_tokens": BASELINE_MAX_TOKENS},
         },
         "arms": {"adaptive": "NeuroRoute POST /ask path",
@@ -415,6 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         truncation_retry = truncation_retry_setting()
         medium_drafter = medium_drafter_setting()
+        token_policy = token_policy_setting()
     except ValueError as e:
         print(e)
         return 2
@@ -429,8 +459,8 @@ def main(argv: list[str] | None = None) -> int:
         gateways = {arm: gw for arm in ARMS}
     retriever = LocalRetriever().retrieve
     results = run_benchmark(rows, gateways, retriever=retriever, truncation_retry=truncation_retry,
-                            medium_drafter=medium_drafter)
-    meta = build_meta(args.mode, args.split, rows, gateways, truncation_retry, medium_drafter)
+                            medium_drafter=medium_drafter, token_policy=token_policy)
+    meta = build_meta(args.mode, args.split, rows, gateways, truncation_retry, medium_drafter, token_policy)
     run_dir = write_run(results, meta, args.runs_dir)
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
     if meta["fixture"]:

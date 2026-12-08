@@ -27,7 +27,7 @@ from neuroroute.estimator import estimate  # noqa: E402
 from neuroroute.executor import execute  # noqa: E402
 from neuroroute.fixtures import OfflineFixtureProvider  # noqa: E402
 from neuroroute.models.gateway import Gateway  # noqa: E402
-from neuroroute.router import route  # noqa: E402
+from neuroroute.planning import Policies, plan_request, policies_from_env  # noqa: E402
 from neuroroute.schemas import Trace  # noqa: E402
 
 
@@ -60,9 +60,10 @@ def make_provider() -> OfflineFixtureProvider:
     return OfflineFixtureProvider(SETTINGS, canned=CANNED)
 
 
-def run_demo(query: str) -> Trace:
-    """Same steps as POST /ask: estimate -> route -> execute, offline."""
+def run_demo(query: str, policies: Policies | None = None) -> Trace:
+    """Same steps as POST /ask: estimate -> plan (neuroroute.planning, the same NR_* policy settings
+    as POST /ask unless policies is given; all unset = production defaults) -> execute, offline."""
     gw = Gateway(make_provider(), SETTINGS)
     est = estimate(query)
-    plan = route(est)
+    plan = plan_request(est, "auto", gw.spec, policies or policies_from_env())
     return execute(gw, query, plan, retriever=get_retriever(), tools=TOOLS, estimate=est)

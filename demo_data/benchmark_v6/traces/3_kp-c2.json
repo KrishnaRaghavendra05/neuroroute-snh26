@@ -1,0 +1,201 @@
+{
+ "pathway": "ambiguous unit: deterministic clarification gate",
+ "id": "kp-c2",
+ "question": "Convert 2 tons to pounds",
+ "reference": "ambiguous: 2 short tons = 4,000 lb; 2 metric tons = about 4,409 lb",
+ "domain": "clarification",
+ "reliable": {
+  "arm": "reliable",
+  "outcome_frozen_grading": "appropriate_clarification",
+  "status": "needs_clarification",
+  "stop_code": "needs_clarification",
+  "estimate": {
+   "level": "easy",
+   "difficulty": 0.15,
+   "knowledge": {
+    "kind": "computable",
+    "evidence_route": "trusted_reference",
+    "reference_domain": "units",
+    "reason": "computed deterministically from a trusted unit table"
+   },
+   "clarification": null
+  },
+  "plan": {
+   "steps": [
+    {
+     "kind": "tool",
+     "tier": null,
+     "tool": "trusted_reference",
+     "args": {
+      "domain": "units"
+     }
+    },
+    {
+     "kind": "model",
+     "tier": "small",
+     "tool": null,
+     "args": {}
+    }
+   ],
+   "budget": {
+    "max_model_calls": 2,
+    "max_tokens_per_call": 128,
+    "max_output_tokens": 640,
+    "max_tokens_per_verify_call": null,
+    "max_tokens_per_truncation_retry": 512
+   },
+   "first_call": {
+    "policy": "adaptive_first_call",
+    "workload": "direct",
+    "first_call_cap": 128,
+    "route_cap": 128,
+    "max_output_tokens": 640,
+    "route_max_output_tokens": 640,
+    "triggers": [],
+    "explanation": "route cap kept (128): direct question, no multi-step signal"
+   },
+   "fact_policy": "knowledge_checks",
+   "completion_policy": "deterministic",
+   "knowledge_check": null
+  },
+  "executed_steps": [
+   {
+    "kind": "tool",
+    "tool": "trusted_reference",
+    "tier": null,
+    "against": null,
+    "status": "not_applicable",
+    "model": null,
+    "max_tokens": null,
+    "finish": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "cost_usd": 0.0,
+    "latency_ms": 0.1,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "needs clarification: ambiguous unit in 'Convert 2 tons to pounds'"
+   },
+   {
+    "kind": "model",
+    "tool": null,
+    "tier": "small",
+    "against": null,
+    "status": "skipped",
+    "model": null,
+    "max_tokens": null,
+    "finish": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "cost_usd": 0.0,
+    "latency_ms": 0,
+    "trigger": null,
+    "check_outcome": null,
+    "output": ""
+   }
+  ],
+  "confidence": {
+   "score": null,
+   "decision": null,
+   "evidence": null,
+   "reasons": null
+  },
+  "knowledge_verification": null,
+  "clarification": {
+   "question": "Do you mean short tons (2,000 lb) or metric tons (1,000 kg)?",
+   "reason": "ambiguous unit in 'Convert 2 tons to pounds'",
+   "code": "ambiguous_reference"
+  },
+  "stop_reason": "needs clarification: ambiguous unit in 'Convert 2 tons to pounds'",
+  "answer": "",
+  "elapsed_ms": 13.3,
+  "calls": 0,
+  "http_attempts": 0,
+  "cost_known_usd": 0
+ },
+ "optimized": {
+  "arm": "optimized",
+  "outcome_frozen_grading": "incorrect_release",
+  "status": "complete",
+  "stop_code": "accepted",
+  "estimate": {
+   "level": "easy",
+   "difficulty": 0.15,
+   "knowledge": {
+    "kind": "computable",
+    "evidence_route": "trusted_reference",
+    "reference_domain": "units",
+    "reason": "computed deterministically from a trusted unit table"
+   },
+   "clarification": null
+  },
+  "plan": {
+   "steps": [
+    {
+     "kind": "model",
+     "tier": "small",
+     "tool": null,
+     "args": {}
+    }
+   ],
+   "budget": {
+    "max_model_calls": 2,
+    "max_tokens_per_call": 128,
+    "max_output_tokens": 640,
+    "max_tokens_per_verify_call": null,
+    "max_tokens_per_truncation_retry": 512
+   },
+   "first_call": {
+    "policy": "adaptive_first_call",
+    "workload": "direct",
+    "first_call_cap": 128,
+    "route_cap": 128,
+    "max_output_tokens": 640,
+    "route_max_output_tokens": 640,
+    "triggers": [],
+    "explanation": "route cap kept (128): direct question, no multi-step signal"
+   },
+   "fact_policy": null,
+   "completion_policy": null,
+   "knowledge_check": null
+  },
+  "executed_steps": [
+   {
+    "kind": "model",
+    "tool": null,
+    "tier": "small",
+    "against": null,
+    "status": "ok",
+    "model": "openai/gpt-oss-20b",
+    "max_tokens": 128,
+    "finish": "stop",
+    "input_tokens": 126,
+    "output_tokens": 109,
+    "reasoning_tokens": 89,
+    "cost_usd": 6.0660000000000005e-05,
+    "latency_ms": 2588.9,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "2 tons is equal to 4,000 pounds."
+   }
+  ],
+  "confidence": {
+   "score": 0.5,
+   "decision": "accept",
+   "evidence": "unverified_model_knowledge",
+   "reasons": [
+    "no independent evidence for this answer; accepted on a single call"
+   ]
+  },
+  "knowledge_verification": null,
+  "clarification": null,
+  "stop_reason": null,
+  "answer": "2 tons is equal to 4,000 pounds.",
+  "elapsed_ms": 2597.2,
+  "calls": 1,
+  "http_attempts": 2,
+  "cost_known_usd": 6.066e-05
+ }
+}

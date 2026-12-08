@@ -150,9 +150,11 @@ def test_image_question_without_image_is_missing_image_with_zero_calls(client, m
     r, prov = ask(client, {"query": Q})
     t = r.json()
     assert r.status_code == 200 and len(prov.calls) == 0 and measured["n"] == 0
-    assert [(s["step"]["kind"], s["status"]) for s in t["steps"]] == [("tool", "failed"), ("model", "skipped")]
-    assert (t["status"], t["stop_code"], t["answer"]) == ("failed", "step_failed", "")
-    assert "missing image" in t["stop_reason"] and "'image'" in t["stop_reason"]
+    # "this image" with nothing attached: ask for the image (no tool run, no model call)
+    assert [(s["step"]["kind"], s["status"]) for s in t["steps"]] == [("tool", "skipped"), ("model", "skipped")]
+    assert (t["status"], t["stop_code"], t["answer"]) == ("needs_clarification", "needs_clarification", "")
+    assert t["clarification"]["code"] == "missing_attachment" and "attach the image" in t["clarification"]["question"]
+    assert "no image was attached" in t["stop_reason"]
     assert "no image is attached" in " ".join(t["estimate"]["reasons"])
 
 
@@ -188,7 +190,7 @@ def test_non_string_image_is_422(client):
 
 
 def test_invalid_image_is_422_even_without_a_key(client, monkeypatch):
-    monkeypatch.setattr(api, "_live_gateway", lambda: (_ for _ in ()).throw(RuntimeError("GROQ_API_KEY missing")))
+    monkeypatch.setattr(api, "_live_provider", lambda: (_ for _ in ()).throw(RuntimeError("GROQ_API_KEY missing")))
     app.dependency_overrides.clear()
     r = client.post("/ask", json={"query": Q, "image": "%%%"})
     assert r.status_code == 422

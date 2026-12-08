@@ -164,9 +164,11 @@ def test_short_question_routes_to_audio_and_swapped_halves_reverse_the_answer(cl
 def test_short_question_without_audio_is_missing_audio_with_zero_calls(client, measured):
     r, prov = ask(client, {"query": SHORT_Q})
     t = r.json()
-    assert [(s["step"]["tool"], s["status"]) for s in tools(t)] == [("audio_half_levels", "failed")]
-    assert (t["status"], t["stop_code"], t["answer"], len(prov.calls)) == ("failed", "step_failed", "", 0)
-    assert "missing audio" in t["stop_reason"] and measured["audio"] == 0
+    # "this recording" with nothing attached: ask for the recording (no tool run, no model call)
+    assert [(s["step"]["tool"], s["status"]) for s in tools(t)] == [("audio_half_levels", "skipped")]
+    assert (t["status"], t["stop_code"], t["answer"], len(prov.calls)) == ("needs_clarification", "needs_clarification", "", 0)
+    assert t["clarification"]["code"] == "missing_attachment" and "attach the recording" in t["clarification"]["question"]
+    assert measured["audio"] == 0
 
 
 @pytest.mark.parametrize("query", [
@@ -239,9 +241,9 @@ def test_missing_audio_outcome_zero_calls(client, measured):
     r, prov = ask(client, {"query": Q})
     t = r.json()
     assert r.status_code == 200 and len(prov.calls) == 0 and measured["audio"] == 0
-    assert [(s["step"]["kind"], s["status"]) for s in t["steps"]] == [("tool", "failed"), ("model", "skipped")]
-    assert (t["status"], t["stop_code"], t["answer"]) == ("failed", "step_failed", "")
-    assert "missing audio" in t["stop_reason"] and "'audio'" in t["stop_reason"]
+    assert [(s["step"]["kind"], s["status"]) for s in t["steps"]] == [("tool", "skipped"), ("model", "skipped")]
+    assert (t["status"], t["stop_code"], t["answer"]) == ("needs_clarification", "needs_clarification", "")
+    assert "this recording" in t["clarification"]["reason"] and "no audio was attached" in t["stop_reason"]
 
 
 def truncated_b64() -> str:

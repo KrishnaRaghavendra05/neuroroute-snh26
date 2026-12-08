@@ -1,0 +1,202 @@
+{
+ "pathway": "element reference: zero-call trusted reference",
+ "id": "kp-e7",
+ "question": "Which element has the symbol Hg?",
+ "reference": "mercury (atomic number 80)",
+ "domain": "supported_elements",
+ "reliable": {
+  "arm": "reliable",
+  "outcome_frozen_grading": "correct",
+  "status": "complete",
+  "stop_code": "accepted",
+  "estimate": {
+   "level": "easy",
+   "difficulty": 0.15,
+   "knowledge": {
+    "kind": "scientific_technical",
+    "evidence_route": "trusted_reference",
+    "reference_domain": "elements",
+    "reason": "factual: a trusted local reference can settle it"
+   },
+   "clarification": null
+  },
+  "plan": {
+   "steps": [
+    {
+     "kind": "tool",
+     "tier": null,
+     "tool": "trusted_reference",
+     "args": {
+      "domain": "elements"
+     }
+    },
+    {
+     "kind": "model",
+     "tier": "small",
+     "tool": null,
+     "args": {}
+    }
+   ],
+   "budget": {
+    "max_model_calls": 3,
+    "max_tokens_per_call": 128,
+    "max_output_tokens": 896,
+    "max_tokens_per_verify_call": 256,
+    "max_tokens_per_truncation_retry": 512
+   },
+   "first_call": {
+    "policy": "adaptive_first_call",
+    "workload": "direct",
+    "first_call_cap": 128,
+    "route_cap": 128,
+    "max_output_tokens": 640,
+    "route_max_output_tokens": 640,
+    "triggers": [],
+    "explanation": "route cap kept (128): direct question, no multi-step signal"
+   },
+   "fact_policy": "knowledge_checks",
+   "completion_policy": "deterministic",
+   "knowledge_check": "independent_answer"
+  },
+  "executed_steps": [
+   {
+    "kind": "tool",
+    "tool": "trusted_reference",
+    "tier": null,
+    "against": null,
+    "status": "ok",
+    "model": null,
+    "max_tokens": null,
+    "finish": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "cost_usd": 0.0,
+    "latency_ms": 0.2,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "trusted reference (elements.json#80): Mercury (symbol Hg, atomic number 80). Source: PubChem Periodic Table, National Center for Biotechnology Information (NIH), retrieved 2026-12-06"
+   },
+   {
+    "kind": "model",
+    "tool": null,
+    "tier": "small",
+    "against": null,
+    "status": "skipped",
+    "model": null,
+    "max_tokens": null,
+    "finish": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "cost_usd": 0.0,
+    "latency_ms": 0,
+    "trigger": null,
+    "check_outcome": null,
+    "output": ""
+   }
+  ],
+  "confidence": {
+   "score": 0.8,
+   "decision": "accept",
+   "evidence": "retrieved_evidence",
+   "reasons": [
+    "answered by the trusted reference (elements) with no model call",
+    "validated: re-running the tool on the same question gave the identical result",
+    "validated: source recorded: PubChem Periodic Table, National Center for Biotechnology Information (NIH), 2 URL(s), retrieved 2026-12-06",
+    "validated: round trip: element 80 found again by symbol Hg and by name Mercury"
+   ]
+  },
+  "knowledge_verification": null,
+  "clarification": null,
+  "stop_reason": null,
+  "answer": "Mercury (symbol Hg, atomic number 80). Source: PubChem Periodic Table, National Center for Biotechnology Information (NIH) (retrieved 2026-12-06).",
+  "elapsed_ms": 10.9,
+  "calls": 0,
+  "http_attempts": 0,
+  "cost_known_usd": 0
+ },
+ "optimized": {
+  "arm": "optimized",
+  "outcome_frozen_grading": "correct",
+  "status": "complete",
+  "stop_code": "accepted",
+  "estimate": {
+   "level": "easy",
+   "difficulty": 0.15,
+   "knowledge": {
+    "kind": "scientific_technical",
+    "evidence_route": "trusted_reference",
+    "reference_domain": "elements",
+    "reason": "factual: a trusted local reference can settle it"
+   },
+   "clarification": null
+  },
+  "plan": {
+   "steps": [
+    {
+     "kind": "model",
+     "tier": "small",
+     "tool": null,
+     "args": {}
+    }
+   ],
+   "budget": {
+    "max_model_calls": 2,
+    "max_tokens_per_call": 128,
+    "max_output_tokens": 640,
+    "max_tokens_per_verify_call": null,
+    "max_tokens_per_truncation_retry": 512
+   },
+   "first_call": {
+    "policy": "adaptive_first_call",
+    "workload": "direct",
+    "first_call_cap": 128,
+    "route_cap": 128,
+    "max_output_tokens": 640,
+    "route_max_output_tokens": 640,
+    "triggers": [],
+    "explanation": "route cap kept (128): direct question, no multi-step signal"
+   },
+   "fact_policy": null,
+   "completion_policy": null,
+   "knowledge_check": null
+  },
+  "executed_steps": [
+   {
+    "kind": "model",
+    "tool": null,
+    "tier": "small",
+    "against": null,
+    "status": "ok",
+    "model": "openai/gpt-oss-20b",
+    "max_tokens": 128,
+    "finish": "stop",
+    "input_tokens": 127,
+    "output_tokens": 52,
+    "reasoning_tokens": 28,
+    "cost_usd": 4.0310000000000005e-05,
+    "latency_ms": 420.1,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "The element with the symbol **Hg** is **mercury**."
+   }
+  ],
+  "confidence": {
+   "score": 0.5,
+   "decision": "accept",
+   "evidence": "unverified_model_knowledge",
+   "reasons": [
+    "no independent evidence for this answer; accepted on a single call"
+   ]
+  },
+  "knowledge_verification": null,
+  "clarification": null,
+  "stop_reason": null,
+  "answer": "The element with the symbol **Hg** is **mercury**.",
+  "elapsed_ms": 428.4,
+  "calls": 1,
+  "http_attempts": 1,
+  "cost_known_usd": 4.031e-05
+ }
+}

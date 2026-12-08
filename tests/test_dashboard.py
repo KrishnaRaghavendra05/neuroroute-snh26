@@ -132,7 +132,7 @@ AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
 
 def app(runs_dir, monkeypatch):
     monkeypatch.setenv("NEUROROUTE_RUNS_DIR", str(runs_dir))
-    return AppTest.from_file(str(ROOT / "dashboard" / "app.py"), default_timeout=30).run()
+    return AppTest.from_file(str(ROOT / "dashboard" / "pages" / "Benchmark_runs.py"), default_timeout=30).run()
 
 
 def test_app_shows_fixture_run_and_reconciles_totals(run_dir, monkeypatch):
@@ -253,7 +253,7 @@ def test_app_incomplete_run_shows_clear_error(run_dir, monkeypatch):
 
 
 def test_dashboard_never_imports_inference_code():
-    for name in ("app.py", "benchmark_data.py"):
+    for name in ("app.py", "run_browser.py", "benchmark_data.py"):
         src = (ROOT / "dashboard" / name).read_text(encoding="utf-8")
         imports = [l.strip() for l in src.splitlines() if l.strip().startswith(("import ", "from "))]
         assert not [l for l in imports if "neuroroute" in l or "benchmark " in l or "score_eval" in l], imports

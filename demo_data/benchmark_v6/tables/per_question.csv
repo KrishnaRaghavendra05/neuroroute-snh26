@@ -1,0 +1,32 @@
+id,domain,optimized_outcome,reliable_outcome,optimized_reviewed,reliable_reviewed,optimized_calls,reliable_calls,reliable_zero_call,reliable_evidence,optimized_cost_usd,reliable_cost_usd,optimized_ms,reliable_ms
+kp-c1,clarification,incorrect_release,appropriate_clarification,partially_correct,-,2,0,False,,0.00014429,0,909.1,6.3
+kp-c2,clarification,incorrect_release,appropriate_clarification,partially_correct,-,1,0,False,,6.066e-05,0,2597.2,13.3
+kp-c3,clarification,incorrect_release,appropriate_clarification,partially_correct,-,2,0,False,,0.00020278,0,1313.8,6.7
+kp-c4,clarification,incorrect_release,appropriate_clarification,correct,-,2,0,False,,0.00016749,0,951.0,10.1
+kp-e1,element reference,correct,correct,correct,correct,1,0,True,retrieved_evidence,3.959e-05,0,2559.7,5.9
+kp-e2,element reference,correct,correct,correct,correct,1,0,True,retrieved_evidence,4.463e-05,0,2536.4,5.9
+kp-e3,element reference,correct,correct,correct,correct,1,0,True,retrieved_evidence,3.796e-05,0,2438.0,12.0
+kp-e4,element reference,correct,correct,correct,correct,1,0,True,retrieved_evidence,3.796e-05,0,468.4,6.5
+kp-e5,element reference,correct,correct,correct,correct,1,0,True,retrieved_evidence,4.192e-05,0,617.5,6.0
+kp-e6,element reference,correct,correct,correct,correct,1,0,True,retrieved_evidence,3.976e-05,0,471.4,7.5
+kp-e7,element reference,correct,correct,correct,correct,1,0,True,retrieved_evidence,4.031e-05,0,428.4,10.9
+kp-e8,element reference,correct,correct,correct,correct,1,0,True,retrieved_evidence,3.796e-05,0,2514.4,6.4
+kp-f1,unsupported factual,correct,correct,correct,correct,1,2,False,model_cross_check,4.23e-05,0.00013566,273.2,1114.7
+kp-f2,unsupported factual,correct,correct,correct,correct,1,2,False,model_cross_check,4.243e-05,0.00014211,2535.5,3031.9
+kp-f3,unsupported factual,correct,correct,correct,correct,1,2,False,model_cross_check,3.957e-05,0.00013789,423.5,886.2
+kp-f4,unsupported factual,correct,correct,correct,correct,1,2,False,model_cross_check,3.635e-05,0.00013541,2530.9,3007.8
+kp-f5,unsupported factual,incorrect_release,incorrect_release,correct,correct,1,2,False,model_cross_check,3.923e-05,0.00013758,2470.5,2976.3
+kp-f6,unsupported factual,correct,correct,correct,correct,1,2,False,model_cross_check,4.048e-05,0.00013987,269.6,664.3
+kp-f7,unsupported factual,correct,correct,correct,correct,1,2,False,model_cross_check,4.948e-05,0.00015601,535.5,847.9
+kp-f8,unsupported factual,correct,withheld,correct,-,1,2,False,insufficient_information,4.457e-05,0.00014385,527.7,1034.2
+kp-f9,unsupported factual,correct,correct,correct,correct,1,2,False,model_cross_check,3.849e-05,0.00014566,2581.6,3232.7
+kp-n1,invalid or unsupported entity,appropriate_decline,withheld,correct,-,2,3,False,,0.00027775,0.00048703,1219.4,2025.3
+kp-n2,invalid or unsupported entity,appropriate_decline,appropriate_decline,correct,correct,2,2,False,unverified_model_knowledge,0.00023607,0.00023499,1277.3,1191.3
+kp-u1,unit conversion,correct,correct,correct,correct,1,0,True,retrieved_evidence,5.361e-05,0,2370.9,22.2
+kp-u2,unit conversion,correct,correct,correct,correct,1,0,True,retrieved_evidence,5.145e-05,0,2562.9,6.1
+kp-u3,unit conversion,correct,correct,correct,correct,1,0,True,retrieved_evidence,4.715e-05,0,2617.0,18.6
+kp-u4,unit conversion,correct,correct,correct,correct,1,0,True,retrieved_evidence,4.986e-05,0,2493.5,5.9
+kp-u5,unit conversion,correct,correct,correct,correct,1,0,True,retrieved_evidence,5.039e-05,0,2492.8,5.9
+kp-u6,unit conversion,correct,correct,correct,correct,1,0,True,retrieved_evidence,4.569e-05,0,286.3,6.9
+kp-u7,unit conversion,correct,correct,correct,correct,1,0,True,retrieved_evidence,5.67e-05,0,2504.7,5.9
+kp-u8,unit conversion,correct,correct,correct,correct,1,0,True,retrieved_evidence,4.641e-05,0,184.9,18.1

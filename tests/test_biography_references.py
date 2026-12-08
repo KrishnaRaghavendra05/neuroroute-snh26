@@ -250,6 +250,24 @@ def test_biography_subject_detection(q, subject):
         assert (e.level, e.risk, e.needs_tools, e.needs_retrieval) == ("easy", 0.0, [], False)
 
 
+# "Tell me about X" and "What does X do?" fit any topic, so they need a subject written like a name (M7: the
+# before/after run found "What does warfarin do?" planned as a biography, which under NR_FACT_POLICY cost a
+# cross-check call). The person-only patterns keep accepting lower case.
+@pytest.mark.parametrize("q, subject", [
+    ("Tell me about photosynthesis.", None),
+    ("Tell me about black holes", None),
+    ("What does warfarin do?", None),
+    ("What does sudo do?", None),
+    ("tell me about kazuo ishiguro", None),        # lower case: read as a topic (known trade-off)
+    ("Tell me about Marie Curie", "Marie Curie"),
+    ("What does Elon Musk do?", "Elon Musk"),
+    ("What did Napoleon do?", "Napoleon"),
+    ("who is ada lovelace?", "ada lovelace"),      # "who is" implies a person: any case
+])
+def test_topic_wording_needs_a_name_to_be_a_biography(q, subject):
+    assert estimate(q).biography_subject == subject
+
+
 def test_matching_never_attaches_another_persons_passage(tmp_path):
     data = json.loads(DEFAULT_REFERENCES.read_text(encoding="utf-8"))
     data["subjects"].append({"id": "ali-hazelwood-2", "name": "Ali Hazelwood", "aliases": [],

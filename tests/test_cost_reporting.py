@@ -348,7 +348,7 @@ def test_saved_mixed_run_and_dashboard_show_incomplete_cost(mixed_run, monkeypat
     assert isinstance(b["cost_usd"], float) and b["unpriced_models"] == []
 
     monkeypatch.setenv("NEUROROUTE_RUNS_DIR", str(mixed_run.parent))
-    at = AppTest.from_file(str(ROOT / "dashboard" / "app.py"), default_timeout=30).run()
+    at = AppTest.from_file(str(ROOT / "dashboard" / "pages" / "Benchmark_runs.py"), default_timeout=30).run()
     assert not at.exception
     shown = at.table[0].value
     cell = shown.loc["Estimated total cost (USD)", "Adaptive NeuroRoute"]
@@ -375,7 +375,7 @@ def test_dashboard_explains_a_priced_timeout_as_usage_unavailable(timeout_run, m
         2, None, [], ["qwen/qwen3.8-27b"])
     assert a["priced_cost_usd"] == pytest.approx(SMALL_COST)  # the successful small call's estimate
     monkeypatch.setenv("NEUROROUTE_RUNS_DIR", str(timeout_run.parent))
-    at = AppTest.from_file(str(ROOT / "dashboard" / "app.py"), default_timeout=30).run()
+    at = AppTest.from_file(str(ROOT / "dashboard" / "pages" / "Benchmark_runs.py"), default_timeout=30).run()
     assert not at.exception
     cell = at.table[0].value.loc["Estimated total cost (USD)", "Adaptive NeuroRoute"]
     assert cell == f"incomplete (known-cost subtotal {bd.fmt_cost(a['priced_cost_usd'])}; " \

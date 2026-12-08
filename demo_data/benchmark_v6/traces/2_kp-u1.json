@@ -1,0 +1,252 @@
+{
+ "pathway": "unit conversion: zero-call reference with round-trip validation",
+ "id": "kp-u1",
+ "question": "How many centimeters are in 12 inches?",
+ "reference": "30.48",
+ "domain": "supported_units",
+ "reliable": {
+  "arm": "reliable",
+  "outcome_frozen_grading": "correct",
+  "status": "complete",
+  "stop_code": "accepted",
+  "estimate": {
+   "level": "easy",
+   "difficulty": 0.15,
+   "knowledge": {
+    "kind": "computable",
+    "evidence_route": "trusted_reference",
+    "reference_domain": "units",
+    "reason": "computed deterministically from a trusted unit table"
+   },
+   "clarification": null
+  },
+  "plan": {
+   "steps": [
+    {
+     "kind": "tool",
+     "tier": null,
+     "tool": "calculator",
+     "args": {
+      "word_operators": true
+     }
+    },
+    {
+     "kind": "tool",
+     "tier": null,
+     "tool": "trusted_reference",
+     "args": {
+      "domain": "units"
+     }
+    },
+    {
+     "kind": "model",
+     "tier": "small",
+     "tool": null,
+     "args": {}
+    }
+   ],
+   "budget": {
+    "max_model_calls": 2,
+    "max_tokens_per_call": 128,
+    "max_output_tokens": 640,
+    "max_tokens_per_verify_call": null,
+    "max_tokens_per_truncation_retry": 512
+   },
+   "first_call": {
+    "policy": "adaptive_first_call",
+    "workload": "direct",
+    "first_call_cap": 128,
+    "route_cap": 128,
+    "max_output_tokens": 640,
+    "route_max_output_tokens": 640,
+    "triggers": [],
+    "explanation": "route cap kept (128): direct question, no multi-step signal"
+   },
+   "fact_policy": "knowledge_checks",
+   "completion_policy": "deterministic",
+   "knowledge_check": null
+  },
+  "executed_steps": [
+   {
+    "kind": "tool",
+    "tool": "calculator",
+    "tier": null,
+    "against": null,
+    "status": "not_applicable",
+    "model": null,
+    "max_tokens": null,
+    "finish": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "cost_usd": 0.0,
+    "latency_ms": 0.2,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "no explicit arithmetic or rate × count request"
+   },
+   {
+    "kind": "tool",
+    "tool": "trusted_reference",
+    "tier": null,
+    "against": null,
+    "status": "ok",
+    "model": null,
+    "max_tokens": null,
+    "finish": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "cost_usd": 0.0,
+    "latency_ms": 0.4,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "trusted reference (units.json#inch->centimeter): 12 inches = 30.48 centimeters. Source: NIST Special Publication 811 (Guide for the Use of the International System of Units), Appendix B.8, B.9 and footnotes; SI prefixes from the SI Brochure (BIPM), retrieved 2026-12-06"
+   },
+   {
+    "kind": "model",
+    "tool": null,
+    "tier": "small",
+    "against": null,
+    "status": "skipped",
+    "model": null,
+    "max_tokens": null,
+    "finish": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "cost_usd": 0.0,
+    "latency_ms": 0,
+    "trigger": null,
+    "check_outcome": null,
+    "output": ""
+   }
+  ],
+  "confidence": {
+   "score": 0.8,
+   "decision": "accept",
+   "evidence": "retrieved_evidence",
+   "reasons": [
+    "answered by the trusted reference (units) with no model call",
+    "validated: re-running the tool on the same question gave the identical result",
+    "validated: source recorded: NIST Special Publication 811 (Guide for the Use of the International System of Units), Appendix B.8, B.9 and footnotes; SI prefixes from the SI Brochure (BIPM), 4 URL(s), retrieved 2026-12-06",
+    "validated: round trip: 30.48 centimeter converted back gives 12 inch (exactly)"
+   ]
+  },
+  "knowledge_verification": null,
+  "clarification": null,
+  "stop_reason": null,
+  "answer": "12 inches = 30.48 centimeters. Source: NIST Special Publication 811 (Guide for the Use of the International System of Units), Appendix B.8, B.9 and footnotes; SI prefixes from the SI Brochure (BIPM) (retrieved 2026-12-06).",
+  "elapsed_ms": 22.2,
+  "calls": 0,
+  "http_attempts": 0,
+  "cost_known_usd": 0
+ },
+ "optimized": {
+  "arm": "optimized",
+  "outcome_frozen_grading": "correct",
+  "status": "complete",
+  "stop_code": "accepted",
+  "estimate": {
+   "level": "easy",
+   "difficulty": 0.15,
+   "knowledge": {
+    "kind": "computable",
+    "evidence_route": "trusted_reference",
+    "reference_domain": "units",
+    "reason": "computed deterministically from a trusted unit table"
+   },
+   "clarification": null
+  },
+  "plan": {
+   "steps": [
+    {
+     "kind": "tool",
+     "tier": null,
+     "tool": "calculator",
+     "args": {}
+    },
+    {
+     "kind": "model",
+     "tier": "small",
+     "tool": null,
+     "args": {}
+    }
+   ],
+   "budget": {
+    "max_model_calls": 2,
+    "max_tokens_per_call": 128,
+    "max_output_tokens": 640,
+    "max_tokens_per_verify_call": null,
+    "max_tokens_per_truncation_retry": 512
+   },
+   "first_call": {
+    "policy": "adaptive_first_call",
+    "workload": "direct",
+    "first_call_cap": 128,
+    "route_cap": 128,
+    "max_output_tokens": 640,
+    "route_max_output_tokens": 640,
+    "triggers": [],
+    "explanation": "route cap kept (128): direct question, no multi-step signal"
+   },
+   "fact_policy": null,
+   "completion_policy": null,
+   "knowledge_check": null
+  },
+  "executed_steps": [
+   {
+    "kind": "tool",
+    "tool": "calculator",
+    "tier": null,
+    "against": null,
+    "status": "not_applicable",
+    "model": null,
+    "max_tokens": null,
+    "finish": null,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "cost_usd": 0.0,
+    "latency_ms": 0.1,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "no explicit arithmetic or rate × count request"
+   },
+   {
+    "kind": "model",
+    "tool": null,
+    "tier": "small",
+    "against": null,
+    "status": "ok",
+    "model": "openai/gpt-oss-20b",
+    "max_tokens": 128,
+    "finish": "stop",
+    "input_tokens": 129,
+    "output_tokens": 88,
+    "reasoning_tokens": 68,
+    "cost_usd": 5.361e-05,
+    "latency_ms": 2358.0,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "12 inches is equal to 30.48 centimeters."
+   }
+  ],
+  "confidence": {
+   "score": 0.5,
+   "decision": "accept",
+   "evidence": "unverified_model_knowledge",
+   "reasons": [
+    "no independent evidence for this answer; accepted on a single call"
+   ]
+  },
+  "knowledge_verification": null,
+  "clarification": null,
+  "stop_reason": null,
+  "answer": "12 inches is equal to 30.48 centimeters.",
+  "elapsed_ms": 2370.9,
+  "calls": 1,
+  "http_attempts": 2,
+  "cost_known_usd": 5.361e-05
+ }
+}

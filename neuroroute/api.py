@@ -10,6 +10,7 @@ GET  /health
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Callable
 from functools import lru_cache
 from typing import get_args
@@ -20,13 +21,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictStr, field_validator
 
-from neuroroute.drafter import DEFAULT_MEDIUM_DRAFTER, MEDIUM_DRAFTER_ENV, apply_medium_drafter
+from neuroroute.drafter import DEFAULT_MEDIUM_DRAFTER, MEDIUM_DRAFTER_ENV
 from neuroroute.estimator import estimate
 from neuroroute.executor import ReferenceLookup, Retriever, execute
-from neuroroute.models.gateway import Gateway, default_gateway
-from neuroroute.router import DEFAULT_ANSWER_LENGTH, DEFAULT_TRUNCATION_RETRY, route
-from neuroroute.schemas import AnswerLength, MediumDrafter, ModelResult, Passage, Tier, Trace, TruncationRetry
-from neuroroute.tools import audio, references, vision
+from neuroroute.config import get_settings
+from neuroroute.models.gateway import Gateway, ProviderReply
+from neuroroute.planning import (COMPLETION_POLICY_ENV, DEFAULT_COMPLETION_POLICY, DEFAULT_FACT_POLICY,
+                                 FACT_POLICY_ENV, TOKEN_POLICY_ENV, Policies, plan_request)
+from neuroroute.router import DEFAULT_ANSWER_LENGTH, DEFAULT_TOKEN_POLICY, DEFAULT_TRUNCATION_RETRY
+from neuroroute.schemas import (AnswerLength, CompletionPolicy, FactPolicy, MediumDrafter, ModelResult, Passage, Tier, TokenPolicy, Trace,
+                                TruncationRetry)
+from neuroroute.tools import audio, facts, references, vision
 from neuroroute.tools.calculator import calculate
 from neuroroute.tools.retrieval import LocalRetriever
 
@@ -46,7 +51,8 @@ async def _validation_error(request: Request, exc: RequestValidationError):
 # Shared, stateless handlers. Without an attachment the vision/audio tools report
 # the missing image or audio (the step fails before any model call); /ask swaps in
 # handlers bound to the request's own attachment bytes.
-TOOLS = {"calculator": calculate, vision.TOOL_NAME: vision.missing_image, audio.TOOL_NAME: audio.missing_audio}
+TOOLS = {"calculator": calculate, vision.TOOL_NAME: vision.missing_image, audio.TOOL_NAME: audio.missing_audio,
+         facts.TOOL_NAME: facts.reference_tool}
 
 MISSING_KEY = (
     "Set GROQ_API_KEY in the environment or in the repository-root .env file "
@@ -56,18 +62,53 @@ MISSING_KEY = (
 
 # ---- dependencies (overridable in tests) ----------------------------------------------
 
+def _provider_class():
+    from neuroroute.models.groq_provider import GroqProvider
+    return GroqProvider
+
+
+_provider_lock = threading.Lock()
+
+
 @lru_cache(maxsize=1)
-def _live_gateway() -> Gateway:
-    return default_gateway()  # cached on success only; a failure is retried next request
+def _live_provider():
+    return _provider_class()(get_settings())  # cached on success only; a failure is retried next request
+
+
+class MissingKeyError(RuntimeError):
+    """A model call was needed and no API key is configured. Raised before anything is sent."""
+
+
+class LazyProvider:
+    """One per request. The live provider is created (once per process, then shared) only when this request makes
+    a genuine model call. Without a key it records that a model was needed and raises before any network access;
+    /ask then answers 503 with MISSING_KEY. Requests that complete deterministically never touch it, so they work
+    without a key. It never fabricates a reply."""
+
+    def __init__(self) -> None:
+        self.missing_key = False
+
+    def complete(self, model, messages, *, max_tokens: int, temperature: float) -> ProviderReply:
+        try:
+            with _provider_lock:
+                provider = _live_provider()
+        except RuntimeError as e:
+            if "GROQ_API_KEY" not in str(e):
+                raise
+            self.missing_key = True
+            raise MissingKeyError("no API key configured: this request needs a model call") from None
+        return provider.complete(model, messages, max_tokens=max_tokens, temperature=temperature)
 
 
 def live_gateway() -> Gateway:
-    try:
-        return _live_gateway()
-    except RuntimeError as e:
-        if "GROQ_API_KEY" in str(e):
-            raise HTTPException(status_code=503, detail=MISSING_KEY) from None
-        raise
+    """A request-local gateway: model specifications for planning come from settings (no key needed); the live
+    provider behind it is lazy."""
+    return Gateway(LazyProvider(), get_settings())
+
+
+def _needed_missing_key(gw: Gateway) -> None:
+    if getattr(gw.provider, "missing_key", False):
+        raise HTTPException(status_code=503, detail=MISSING_KEY)
 
 
 def get_gateway_provider() -> Callable[[], Gateway]:
@@ -109,6 +150,37 @@ def get_medium_drafter() -> MediumDrafter:
     if value not in get_args(MediumDrafter):
         raise HTTPException(status_code=500, detail=f"{MEDIUM_DRAFTER_ENV} must be one of "
                                                     f"{', '.join(get_args(MediumDrafter))}")
+    return value
+
+
+def get_token_policy() -> TokenPolicy:
+    """How the first answer call's cap is chosen (router.first_call_allocation). Read per request
+    from the NR_TOKEN_POLICY environment variable; unset = "route_cap" (every answer call uses the
+    route's per-call cap)."""
+    value = os.getenv(TOKEN_POLICY_ENV, "").strip() or DEFAULT_TOKEN_POLICY
+    if value not in get_args(TokenPolicy):
+        raise HTTPException(status_code=500, detail=f"{TOKEN_POLICY_ENV} must be one of "
+                                                    f"{', '.join(get_args(TokenPolicy))}")
+    return value
+
+
+def get_fact_policy() -> FactPolicy:
+    """Opt-in factual reliability policy (neuroroute.reliability). Read per request from the
+    NR_FACT_POLICY environment variable; unset = "off" (unchanged behaviour)."""
+    value = os.getenv(FACT_POLICY_ENV, "").strip() or DEFAULT_FACT_POLICY
+    if value not in get_args(FactPolicy):
+        raise HTTPException(status_code=500, detail=f"{FACT_POLICY_ENV} must be one of "
+                                                    f"{', '.join(get_args(FactPolicy))}")
+    return value
+
+
+def get_completion_policy() -> CompletionPolicy:
+    """EXPERIMENTAL deterministic tool-only completion (neuroroute.deterministic). Read per request from the
+    NR_COMPLETION_POLICY environment variable; unset = "model" (unchanged behaviour)."""
+    value = os.getenv(COMPLETION_POLICY_ENV, "").strip() or DEFAULT_COMPLETION_POLICY
+    if value not in get_args(CompletionPolicy):
+        raise HTTPException(status_code=500, detail=f"{COMPLETION_POLICY_ENV} must be one of "
+                                                    f"{', '.join(get_args(CompletionPolicy))}")
     return value
 
 
@@ -167,6 +239,9 @@ def ask(
     reference_lookup: ReferenceLookup = Depends(get_references),
     truncation_retry: TruncationRetry = Depends(get_truncation_retry),
     medium_drafter: MediumDrafter = Depends(get_medium_drafter),
+    token_policy: TokenPolicy = Depends(get_token_policy),
+    fact_policy: FactPolicy = Depends(get_fact_policy),
+    completion_policy: CompletionPolicy = Depends(get_completion_policy),
 ) -> Trace:
     """Adaptive route. Always HTTP 200 with the trace once execution ran; the
     outcome is trace.status (complete | needs_escalation | awaiting_verification
@@ -184,20 +259,27 @@ def ask(
             wav = audio.decode_wav(req.audio)
         except audio.AudioError as e:  # our own message: the audio data is never echoed
             raise HTTPException(status_code=422, detail=f"audio: {e}") from None
-    gw = gateway()  # 503 here if the live key is missing (after body validation)
+    gw = gateway()  # the live provider is lazy: a missing key matters only if a model call is needed
     est = estimate(req.query, has_image=png is not None, has_audio=wav is not None)
-    # Router plan, then the (opt-in) price-based drafter, which needs the resolved tier prices.
-    plan = apply_medium_drafter(route(est, req.answer_length, truncation_retry), medium_drafter, gw.spec)
+    # Router plan (opt-in first-call allocation included), then the (opt-in) price-based drafter,
+    # which needs the resolved tier prices. Same path as the benchmark and the offline explorer.
+    plan = plan_request(est, req.answer_length, gw.spec, Policies(truncation_retry, medium_drafter, token_policy,
+                                                                             fact_policy, completion_policy))
     # Request-local tool table: this request's attachment bytes never reach another request.
     tools = dict(TOOLS)
     if png is not None:
         tools[vision.TOOL_NAME] = vision.image_handler(png)
     if wav is not None:
         tools[audio.TOOL_NAME] = audio.audio_handler(wav)
-    return execute(gw, req.query, plan, retriever=retriever, tools=tools, estimate=est, references=reference_lookup)
+    trace = execute(gw, req.query, plan, retriever=retriever, tools=tools, estimate=est, references=reference_lookup)
+    _needed_missing_key(gw)  # 503 (after body validation) when a model call was needed and no key is set
+    return trace
 
 
 @app.post("/tier", response_model=ModelResult)
 def ask_tier(req: AskTier, gateway: Callable[[], Gateway] = Depends(get_gateway_provider)) -> ModelResult:
     """Explicitly call one tier, bypassing the router."""
-    return gateway().generate(req.tier, req.query)
+    gw = gateway()
+    result = gw.generate(req.tier, req.query)
+    _needed_missing_key(gw)
+    return result

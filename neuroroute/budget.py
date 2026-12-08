@@ -14,7 +14,9 @@ Rules
   * Before a call: at least one call and one output token must remain, else
     BudgetExhausted is raised and the gateway is NOT called.
   * max_tokens = min(per-call cap, request tokens remaining). Answer calls use
-    max_tokens_per_call; verifier calls use max_tokens_per_verify_call when set.
+    max_tokens_per_call; verifier calls use max_tokens_per_verify_call when set; the
+    planned first answer call (kind "first_call") uses max_tokens_first_call when set
+    (EXPERIMENTAL adaptive first-call allocation), else max_tokens_per_call.
   * Every attempted call counts once, including failed ones.
   * Reserve, then reconcile: once the call is granted, it is counted and its
     whole cap is charged BEFORE the gateway is invoked. Only a successful
@@ -78,7 +80,16 @@ def per_call_cap(limits: ComputeBudget, kind: str = "model") -> int:
         return limits.max_tokens_per_verify_call
     if kind == "truncation_retry" and limits.max_tokens_per_truncation_retry is not None:
         return limits.max_tokens_per_truncation_retry  # EXPERIMENTAL same-model retry after a cut-off
+    if kind == "first_call" and limits.max_tokens_first_call is not None:
+        return limits.max_tokens_first_call  # EXPERIMENTAL adaptive first-call allocation
     return limits.max_tokens_per_call
+
+
+def next_call_cap(ledger: BudgetLedger, kind: str = "model") -> int:
+    """The max_tokens the next call of this kind would be sent (0 = it would be blocked)."""
+    if blocked_reason(ledger, kind):
+        return 0
+    return min(per_call_cap(ledger.limits, kind), ledger.output_tokens_remaining)
 
 
 def blocked_reason(ledger: BudgetLedger, kind: str = "model") -> str | None:

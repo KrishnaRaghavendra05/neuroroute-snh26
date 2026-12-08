@@ -3,6 +3,7 @@ Offline; no API key; no held-out rows are used."""
 import importlib.util
 import inspect
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -588,3 +589,202 @@ def test_inline_math_keeps_parenthetical_and_contradiction_rules(reply, status, 
 def test_withheld_inline_math_answer_stays_unanswered():
     r = se.score_answer(count_row("19", STEP4_Q), answer=r"The 5th term is \( \boxed{19} \).", released=False)
     assert (r.status, r.correct, r.answered, r.extracted) == ("unanswered", False, False, None)
+
+
+# ---- a stated count, then supporting working that restates the question's range ------------------------
+# Fresh synthetic questions only. The live shape: a count, inclusion-exclusion working, then a closing
+# sentence that repeats the count with the question's range written as "1–60". The range endpoints are
+# the question's own, so they are not rival answers; a range the question does not name stays a rival,
+# and a range given AS the answer ("18–22") is ambiguous. Extraction reads only the question and reply.
+RANGE_Q = "How many integers from 1 to 60 inclusive are divisible by 4 or by 6?"   # 15 + 10 - 5 = 20
+NOT_Q = "How many integers from 1 to 60 inclusive are not divisible by 4?"          # 45
+PARCEL_Q = "How many of the inspected parcels were damaged?"                        # 7
+KEYS = {RANGE_Q: "20", NOT_Q: "45", PARCEL_Q: "7"}
+IE_WORKING = (
+    "\n\n**Reasoning (inclusion–exclusion):**\n\n"
+    r"- Divisible by 4: \(\left\lfloor \frac{60}{4}\right\rfloor = 15\)." "\n"
+    r"- Divisible by 6: \(\left\lfloor \frac{60}{6}\right\rfloor = 10\)." "\n"
+    r"- Divisible by both (i.e., by 12): \(\left\lfloor \frac{60}{12}\right\rfloor = 5\)." "\n\n"
+    "Using inclusion–exclusion:\n\n" r"\[" "\n15 + 10 - 5 = {n}.\n" r"\]" "\n\n")
+
+
+def ie_reply(opening: str, closing: str) -> str:
+    return (f"There are **{opening}** integers between 1 and 60 (inclusive) that are divisible by 4 or by 6."
+            + IE_WORKING.replace("{n}", closing) + f"Thus, {closing} integers in the range 1–60 are divisible by 4 or 6.")
+
+
+CONTROLS = [
+    # (control, question, reply, extracted claim or None, status against the question's key)
+    ("1+ correct opening, matching final", RANGE_Q,
+     "There are 20 qualifying integers. The range is 1–60. The intermediate counts are 15, 10 and 5. "
+     "Therefore, 20 integers qualify.", "20", "correct"),
+    ("2- wrong opening, matching wrong final", RANGE_Q,
+     "There are 19 qualifying integers. The range is 1–60. The intermediate counts are 15, 10 and 5. "
+     "Therefore, 19 integers qualify.", "19", "incorrect"),
+    ("3- correct opening, contradictory final", RANGE_Q,
+     "There are 20 qualifying integers. The intermediate counts are 15, 10 and 5. Therefore, 21 integers qualify.",
+     "21", "incorrect"),
+    ("4+ wrong opening, explicit correction", RANGE_Q,
+     "There are 19 qualifying integers. Correction: recounting with inclusion–exclusion, the answer is 20.",
+     "20", "correct"),
+    ("5- conflicting conclusions in one sentence", RANGE_Q, "So 19 integers qualify, and 20 integers qualify.",
+     None, "ambiguous"),
+    ("6+ count, then inclusion-exclusion working", RANGE_Q, ie_reply("20", "20"), "20", "correct"),
+    ("6- wrong count, then matching working", RANGE_Q, ie_reply("21", "21"), "21", "incorrect"),
+    ("6- count, then working concluding differently", RANGE_Q, ie_reply("20", "21"), "21", "incorrect"),
+    ("7+ count with restated dash range and divisors", RANGE_Q,
+     "Thus, 20 integers in the range 1–60 are divisible by 4 or 6.", "20", "correct"),
+    ("7+ count with restated 'between' range", RANGE_Q,
+     "So 20 integers between 1 and 60 are divisible by 4 or 6.", "20", "correct"),
+    ("7+ count with restated 'range ... to' range", RANGE_Q,
+     "So 20 integers in the range 1 to 60 are divisible by 4 or 6.", "20", "correct"),
+    ("7+ count with restated range in Markdown and LaTeX", RANGE_Q,
+     r"Thus, \(20\) integers in **1–60** are divisible by 4 or 6.", "20", "correct"),
+    ("7- a range the question does not name stays a rival", RANGE_Q,
+     "Thus, 20 integers in the range 1–50 are divisible by 4 or 6.", None, "ambiguous"),
+    ("7- only one endpoint of the range is restated", RANGE_Q,
+     "Thus, 20 integers up to 60 and 4 more are divisible by 4 or 6.", None, "ambiguous"),
+    ("8- only intermediate calculations", RANGE_Q,
+     "Divisible by 4: 15. Divisible by 6: 10. Divisible by 12: 5.", "5", "incorrect"),
+    ("9+ a plain committed answer", RANGE_Q, "There are 20 such integers.", "20", "correct"),
+    ("9- hedged between alternatives", RANGE_Q, "It might be 20 or 21 integers.", None, "ambiguous"),
+    ("10+ one answer beside the question's own range", RANGE_Q,
+     "Between 1 and 60 there are 20 such integers.", "20", "correct"),
+    ("10- an interval of possible answers", RANGE_Q, "There are between 18 and 22 such integers.", None, "ambiguous"),
+    ("10- an interval written with a dash", RANGE_Q, "There are 18–22 such integers.", None, "ambiguous"),
+    ("10- an interval written with 'to'", RANGE_Q, "Somewhere from 18 to 22 integers qualify.", None, "ambiguous"),
+    ("11+ a completed calculation", RANGE_Q, "Using inclusion–exclusion: 15 + 10 - 5 = 20.", "20", "correct"),
+    ("11- truncated before the conclusion", RANGE_Q,
+     r"Divisible by 4: \(\left\lfloor \frac{60}{4}\right\rfloor = 15\), divisible by 6: 10,", None, "incorrect"),
+    ("11- truncated inside display math", RANGE_Q,
+     "Using inclusion–exclusion:\n\n" r"\[" "\n15 + 10 - 5 =", None, "incorrect"),
+    ("12+ operands with a result", RANGE_Q, "Compute 60/4 + 60/6 - 60/12 = 20.", "20", "correct"),
+    ("12- numbers only as operands", RANGE_Q, "Compute 60/4 + 60/6 - 60/12.", None, "ambiguous"),
+    ("13+ repeated count in Markdown and LaTeX", RANGE_Q,
+     "**20**\n\nInclusion–exclusion gives " r"\(\boxed{20}\)." "\n\n" r"\[" "\n" r"\boxed{20}" "\n" r"\]",
+     "20", "correct"),
+    ("13- conflicting counts in Markdown and LaTeX", RANGE_Q,
+     "**20**\n\nInclusion–exclusion gives " r"\(\boxed{21}\).", "21", "incorrect"),
+    ("14+ negative condition asked, negative count stated", NOT_Q,
+     "15 are divisible by 4, so 45 are not divisible by 4.", "45", "correct"),
+    ("14- negative condition asked, positive count stated last", NOT_Q,
+     "45 are not divisible by 4, so 15 are divisible by 4.", "15", "incorrect"),
+    ("15+ items inspected, then the qualifying count", PARCEL_Q,
+     "We inspected all 120 parcels and found 7 damaged parcels.", "7", "correct"),
+    ("15- only the number of items inspected", PARCEL_Q, "We inspected all 120 parcels.", None, "incorrect"),
+]
+
+
+@pytest.mark.parametrize("control, question, reply, extracted, status", CONTROLS, ids=[c[0] for c in CONTROLS])
+def test_stated_count_controls(control, question, reply, extracted, status):
+    r = se.score_answer(count_row(KEYS[question], question), answer=reply, released=True)
+    assert (r.extracted, r.status) == (extracted, status), r.reason
+
+
+@pytest.mark.parametrize("control, question, reply, extracted, status", CONTROLS, ids=[c[0] for c in CONTROLS])
+def test_stated_count_extraction_is_gold_independent(control, question, reply, extracted, status):
+    """The same claim is read whatever the key; correctness is only claim == key. Keys include values the
+    reply itself mentions (operands, endpoints, intermediate counts) as well as unrelated ones."""
+    for gold in ("20", "19", "21", "45", "15", "10", "5", "60", "1", "7", "120", "47", "0"):
+        r = se.score_answer(count_row(gold, question), answer=reply, released=True)
+        assert r.extracted == extracted, (gold, r.reason)
+        assert r.correct == (extracted is not None and Decimal(extracted) == Decimal(gold)), (gold, r.reason)
+        if extracted is None:
+            assert r.status == status, (gold, r.reason)
+
+
+@pytest.mark.parametrize("reply", [ie_reply("20", "20"), ie_reply("21", "21")])
+def test_range_restatement_does_not_depend_on_row_identity(reply):
+    """Only the question text matters: the same reply under a question without that range keeps the
+    endpoints as rival numbers in the closing sentence."""
+    no_range = "How many integers are divisible by 4 or by 6 in the set described earlier?"
+    assert se.score_answer(count_row("20", no_range), answer=reply, released=True).status == "ambiguous"
+    for row_id in ("synthetic-count", "another-id"):
+        row = {**count_row("20", RANGE_Q), "id": row_id}
+        assert se.score_answer(row, answer=reply, released=True).extracted == reply.rsplit("Thus, ", 1)[1].split()[0]
+
+
+@pytest.mark.parametrize("reply, extracted", [
+    ("There are 60 such integers.", "60"),                     # a lone endpoint is still a claim
+    ("All 60 integers from 1 to 60 qualify, so 60.", "60"),
+    ("The count is 1.", "1"),
+])
+def test_a_lone_endpoint_is_still_a_claim(reply, extracted):
+    r = se.score_answer(count_row(extracted, RANGE_Q), answer=reply, released=True)
+    assert (r.status, r.extracted) == ("correct", extracted), r.reason
+
+
+@pytest.mark.parametrize("reply, extracted", [
+    ("So the count is 33 + 20 - 6 = 47.", "47"),               # spaced hyphen: subtraction, not a range
+    ("So the count is 33 + 20 − 6 = 47.", "47"),               # minus sign
+    ("The count is 47 — 100 was only the upper limit.", "47"),  # em dash: a clause break, not an interval
+])
+def test_arithmetic_and_clause_dashes_are_not_ranges(reply, extracted):
+    q = "How many integers from 1 to 100 inclusive are divisible by 3 or by 5?"
+    r = se.score_answer(count_row("47", q), answer=reply, released=True)
+    assert (r.status, r.extracted) == ("correct", extracted), r.reason
+
+
+def test_an_interval_answer_is_ambiguous_in_a_unit_question_too():
+    row = {**count_row("450"), "unit": "cm", "question": "How long is the plank in centimeters?"}
+    for reply in ("The plank is between 440 and 460 cm long.", "The plank is 440–460 cm long."):
+        r = se.score_answer(row, answer=reply, released=True)
+        assert (r.status, r.extracted) == ("ambiguous", None), r.reason
+    assert se.score_answer(row, answer="The plank is 450 cm long.", released=True).correct
+
+
+@pytest.mark.parametrize("reply", [ie_reply("20", "20")])
+def test_withheld_stated_count_stays_unanswered(reply):
+    r = se.score_answer(count_row("20", RANGE_Q), answer=reply, released=False)
+    assert (r.status, r.correct, r.answered, r.extracted) == ("unanswered", False, False, None)
+
+
+# Known gaps of the scoring CONTRACT, outside this correction and left for a separate decision. They are
+# strict xfails, so a later contract change that closes them must update these tests deliberately.
+@pytest.mark.xfail(strict=True, reason="contract reads the LAST sentence that states a number: a plain "
+                   "restatement in a later sentence replaces an earlier one, with or without a correction word")
+def test_known_gap_conflicting_conclusions_in_separate_sentences():
+    r = se.score_answer(count_row("20", RANGE_Q), answer="The count is 19. The count is 20.", released=True)
+    assert r.status == "ambiguous"
+
+
+@pytest.mark.xfail(strict=True, reason="numeric answers have no hedge rule (text answers do): a single "
+                   "hedged number is read as the claim")
+def test_known_gap_single_hedged_number():
+    r = se.score_answer(count_row("20", RANGE_Q), answer="I think there are probably 20, but I am not sure.",
+                        released=True)
+    assert r.status == "ambiguous"
+
+
+# A range stated AS the answer stays ambiguous even when its endpoints are the question's own range, and an
+# earlier count cannot win by having that closing interval skipped as a restatement. Supporting restatements
+# of the input range (with the count elsewhere in the sentence) are still context.
+SIX_Q = "How many integers from 1 to 6 inclusive are even?"   # 3
+ASSERTED_RANGE_CASES = [
+    ("The final count is between 1 and 6.", None, "ambiguous"),
+    ("There are 3 such numbers. So the final count is between 1 and 6.", None, "ambiguous"),
+    ("There are 3 such numbers. Actually, the count is between 1 and 6.", None, "ambiguous"),
+    ("The answer is 1–6.", None, "ambiguous"),
+    ("The count is from 1 to 6.", None, "ambiguous"),
+    ("The total is 1 to 6.", None, "ambiguous"),
+    ("Answer: 1-6", None, "ambiguous"),
+    ("The final count is **between 1 and 6**.", None, "ambiguous"),
+    # supporting restatements of the input range, and correct controls
+    ("There are 3 even integers from 1 to 6.", "3", "correct"),
+    ("Thus 3 integers in the range 1–6 are even.", "3", "correct"),
+    ("Between 1 and 6 there are 3 even integers.", "3", "correct"),
+    ("The integers considered are 1 to 6, and 3 are even.", "3", "correct"),
+    # revisions: a definite numeric correction is read; a wrong one is wrong
+    ("There are 4. Correction: the count is 3 integers in 1–6.", "3", "correct"),
+    ("There are 3. Correction: the count is 4 integers in 1–6.", "4", "incorrect"),
+]
+
+
+@pytest.mark.parametrize("reply, extracted, status", ASSERTED_RANGE_CASES, ids=[c[0][:40] for c in ASSERTED_RANGE_CASES])
+def test_a_range_stated_as_the_answer_stays_ambiguous(reply, extracted, status):
+    for gold in ("1", "2", "3", "4", "5", "6"):
+        r = se.score_answer(count_row(gold, SIX_Q), answer=reply, released=True)
+        assert r.extracted == extracted, (gold, r.reason)
+        assert r.correct == (extracted == gold), (gold, r.reason)
+    r = se.score_answer(count_row("3", SIX_Q), answer=reply, released=True)
+    assert r.status == status, r.reason

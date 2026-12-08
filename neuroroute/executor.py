@@ -55,6 +55,14 @@ trigger records the reason and its step records the cap sent. It is checked (and
 if the plan verifies) like any attempt; if it is rejected too, the usual escalation applies
 within the unchanged call ceiling. Every other rejection escalates exactly as before.
 
+EXPERIMENTAL adaptive first-call allocation (plan.token_policy == "adaptive_first_call"): the
+planned first answer call is sent with budget.max_tokens_first_call when the router set one
+(budget kind "first_call"; regenerations keep max_tokens_per_call). Under this policy a draft the
+provider cut off is never followed by a call whose cap would not be larger than the cut-off cap
+(cutoff_followup_blocked): instead of that call, a model step with status budget_exhausted is
+recorded and the request ends budget_exhausted with the reason. A rejection with no stronger
+model still ends no_stronger_model first. Other policies are unaffected.
+
 Termination (every returned trace is terminal; Trace.stop_code says why):
   status                 stop_code                 meaning
   complete               accepted                  latest draft accepted; Trace.answer = that draft
@@ -67,6 +75,11 @@ Termination (every returned trace is terminal; Trace.stop_code says why):
   failed                 check_failed              the confidence check itself raised
   awaiting_verification  verification_unavailable  no tier with a different model to verify with
   failed                 answer_withheld           check withheld the draft for another recorded cause
+  needs_clarification    needs_clarification       the question cannot be answered as written: the estimate
+                                                   carries a deterministic clarification (no step runs and no
+                                                   model is called), or the calculator found the question
+                                                   ambiguous (later steps skipped). Trace.clarification holds
+                                                   the question to ask and the reason; nothing is released.
 If a rejected draft has no stronger model AND no budget left, no_stronger_model
 wins: it is checked first, because more budget could not have helped.
 Only `complete` sets Trace.answer. Otherwise Trace.answer is empty and
@@ -84,16 +97,18 @@ no call and no tokens. Plans without a budget (older payloads) run unbudgeted.
 """
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Mapping
 
-from neuroroute import confidence
-from neuroroute.budget import BudgetExhausted, ModelCallError, generate_within_budget, new_ledger
+from neuroroute import confidence, coverage, deterministic, factcheck, reliability
+from neuroroute.budget import BudgetExhausted, ModelCallError, generate_within_budget, new_ledger, next_call_cap
 from neuroroute.models.gateway import Gateway
 from neuroroute.router import STEP_ORDER
 from neuroroute.tools.references import SubjectMatch
 from neuroroute.schemas import (
     TIERS,
+    Clarification,
     ConfidenceAssessment,
     Estimate,
     Message,
@@ -106,13 +121,16 @@ from neuroroute.schemas import (
     TraceStep,
 )
 
+REFERENCE_TOOL = "trusted_reference"  # neuroroute.tools.facts.TOOL_NAME
+
 Retriever = Callable[[str], Passage]
 ReferenceLookup = Callable[[str], SubjectMatch]  # biography subject -> match (tools.references.lookup)
 ToolHandler = Callable[[str, list[Passage]], ToolResult]
 
 SYSTEM_PROMPT = (
     "Answer the user's question. If evidence is provided, rely on it and cite "
-    "the source id. Tool results were computed exactly; use them as given."
+    "the source id. Tool results were computed exactly; use them as given. You have no tools or functions "
+    "to call: answer in plain text."
 )
 RETRY_SYSTEM_PROMPT = SYSTEM_PROMPT + (
     " An earlier draft answer to this question was rejected by an automatic check. "
@@ -173,8 +191,9 @@ REFERENCE_INSTRUCTION = (" A reference passage about the person asked about is p
 
 
 def build_messages(query: str, passages: list[Passage], tool_results: list[tuple[str, ToolResult]],
-                   answer_length: str | None = None, *, reference: bool = False) -> list[Message]:
-    system = SYSTEM_PROMPT + (REFERENCE_INSTRUCTION if reference else "") + length_instruction(answer_length, tool_results)
+                   answer_length: str | None = None, *, reference: bool = False, extra: str = "") -> list[Message]:
+    system = (SYSTEM_PROMPT + (REFERENCE_INSTRUCTION if reference else "") + length_instruction(answer_length, tool_results)
+              + extra)
     return [
         Message(role="system", content=system),
         Message(role="user", content="\n\n".join(_evidence(query, passages, tool_results))),
@@ -183,7 +202,7 @@ def build_messages(query: str, passages: list[Passage], tool_results: list[tuple
 
 def retry_messages(query: str, passages: list[Passage], tool_results: list[tuple[str, ToolResult]],
                    rejected_draft: str, reasons: list[str], answer_length: str | None = None,
-                   *, reference: bool = False) -> list[Message]:
+                   *, reference: bool = False, extra: str = "") -> list[Message]:
     """Regeneration prompt: same question and evidence, plus the rejected draft
     (delimited, marked as material to correct) and why it was rejected."""
     parts = _evidence(query, passages, tool_results)
@@ -194,7 +213,7 @@ def retry_messages(query: str, passages: list[Passage], tool_results: list[tuple
     parts.append("Why it was rejected:\n" + "\n".join(f"- {r}" for r in reasons))
     return [
         Message(role="system", content=RETRY_SYSTEM_PROMPT + (REFERENCE_INSTRUCTION if reference else "")
-                + length_instruction(answer_length, tool_results)),
+                + length_instruction(answer_length, tool_results) + extra),
         Message(role="user", content="\n\n".join(parts)),
     ]
 
@@ -204,7 +223,7 @@ def escalation_tier(gw: Gateway, trace: Trace) -> tuple[Tier | None, str]:
     drafted for this request, or (None, why not). Second item notes skips."""
     drafts = [s for s in trace.steps if s.step.kind == "model" and s.status == "ok"]
     current = drafts[-1].step.tier
-    used = {s.model or gw.spec(s.step.tier).model for s in drafts}
+    used = {s.model or gw.spec(s.step.tier).model for s in drafts} | unavailable_models(trace)
     skipped: list[str] = []
     for tier in TIERS[TIERS.index(current) + 1:]:
         model = gw.spec(tier).model
@@ -228,8 +247,75 @@ def same_model_retry_allowed(trace: Trace, latest: TraceStep | None) -> bool:
             and not any(s.step.kind == "model" and (s.attempt or 0) > 0 for s in trace.steps))
 
 
+def _independent_check(run, trace: Trace, query: str) -> None:
+    """The planned independent check (once per request): one call answering the open factual parts of a compound
+    question, or the whole question when it has one part and no trusted reference record backs it."""
+    open_parts = coverage.independent_parts(query)
+    if open_parts:
+        run.run_independent(open_parts)
+    elif len(coverage.question_parts(query)) == 1 and confidence.trusted_reference_step(trace) is None:
+        run.run_independent()
+
+
+def cutoff_followup_blocked(trace: Trace, latest: TraceStep | None, kind: str) -> str | None:
+    """EXPERIMENTAL (plan.token_policy == "adaptive_first_call"): why the next call after a draft
+    the provider cut off must not run, because its cap would not be larger than the cap the draft
+    was cut off at; None = go ahead (including when the budget itself blocks the call, which the
+    usual budget check then reports)."""
+    if (trace.plan is None or trace.plan.token_policy not in ("adaptive_first_call", "knowledge_adaptive", "answer_scope")
+            or trace.budget is None
+            or latest is None or latest.max_tokens is None or not confidence.length_limited(latest)):
+        return None
+    nxt = next_call_cap(trace.budget, kind)
+    if nxt == 0 or nxt > latest.max_tokens:
+        return None
+    what = "same-model retry" if kind == "truncation_retry" else "regeneration"
+    return (f"attempt {latest.attempt} ({latest.step.tier}, {latest.model}) was cut off at its {latest.max_tokens}-token "
+            f"cap and a {what} could use at most {nxt} output tokens; experimental token_policy=adaptive_first_call "
+            f"never follows a cut-off answer with a cap that is not larger")
+
+
+def unavailable_models(trace: Trace) -> set[str]:
+    """Models a provider reported unavailable during this request (never chosen again)."""
+    return {s.model for s in trace.steps if s.model and s.provider_error is not None
+            and s.provider_error.category == "unsupported_model"}
+
+
+def provider_fallback_tier(gw: Gateway, trace: Trace, failed: TraceStep) -> tuple[Tier | None, str]:
+    """Another tier for a call whose model is unavailable: the nearest tier above (then below) whose model
+    is configured, differs from the failed one and has not been reported unavailable. A verify step also
+    needs a model other than the drafter's (an answer is never verified by its own model)."""
+    bad = unavailable_models(trace) | {failed.model}
+    avoid = set(bad)
+    if failed.step.kind == "verify":
+        primary = confidence.draft_step(trace, failed.attempt)
+        if primary is not None and primary.model:
+            avoid.add(primary.model)
+    cur = TIERS.index(failed.step.tier)
+    order = list(TIERS[cur + 1:]) + list(reversed(TIERS[:cur]))
+    for tier in order:
+        try:
+            model = gw.spec(tier).model
+        except Exception:
+            continue
+        if model not in avoid:
+            what = "a different model for verification" if failed.step.kind == "verify" else "next configured model"
+            return tier, f"{what}; {failed.model} was reported unavailable"
+    return None, f"every other configured tier uses an unavailable or excluded model ({', '.join(sorted(m for m in avoid if m))})"
+
+
 def _err(e: Exception) -> str:
     return f"{type(e).__name__}: {e}"
+
+
+RE_TIMEOUT = re.compile(r"\btime(?:d)?[ -]?out\b|\bTimeoutError\b|\bReadTimeout\b", re.I)
+
+
+def _call_failure(rec: TraceStep) -> str:
+    """'timeout' or 'provider_error' for a knowledge-check call that failed at the provider."""
+    if rec.provider_error is not None and rec.provider_error.category == "timeout":
+        return "timeout"
+    return "timeout" if RE_TIMEOUT.search(rec.error or "") else "provider_error"
 
 
 class _Run:
@@ -243,11 +329,81 @@ class _Run:
         self.ledger = trace.budget
         self.passages: list[Passage] = []
         self.tool_results: list[tuple[str, ToolResult]] = []
-        self.halt: str | None = None  # "failed" | "budget_exhausted"
+        self.halt: str | None = None  # "failed" | "budget_exhausted" | "needs_clarification"
+        self.completion = None  # DeterministicCompletion: answered with no model call (completion_policy)
         # Adaptive path only: a reply with no visible text that the provider marked "length"
         # becomes a rejected attempt (eligible for escalation) instead of a step failure.
         self.blank_truncation_is_attempt = False
         self.answer_length = trace.plan.answer_length if trace.plan is not None else None
+        # Opt-in fact policy: a time-sensitive question asks the drafter to date its information.
+        self.extra = (reliability.TIME_SENSITIVE_INSTRUCTION
+                      if reliability.enabled(trace.plan) and reliability.time_sensitive(trace.query) else "")
+        self.extra += reliability.scope_instruction(trace.plan)   # EXPERIMENTAL knowledge_checks_scoped only
+
+    def call_tool(self, step: PlanStep) -> ToolResult:
+        """Run a tool handler on this request's question and evidence; plan args (if any) are passed through."""
+        handler = self.tools.get(step.tool)
+        if handler is None:
+            raise LookupError(f"no handler configured for tool '{step.tool}'")
+        args = {k: v for k, v in step.args.items()}
+        return handler(self.trace.query, list(self.passages), **args) if args else \
+            handler(self.trace.query, list(self.passages))
+
+    def run_independent(self, parts: list[str] | None = None) -> TraceStep:
+        """Knowledge check (plan.knowledge_check == "independent_answer"): one budgeted call to the cheapest
+        model other than the drafter's, which answers the question on its own and never sees the draft. A check
+        that cannot complete never halts the request, and certifies nothing: it records why (check_outcome),
+        and neuroroute.confidence withholds a draft that needed it. Every attempted call stays charged.
+        parts: a compound question's factual parts with no local answer; the one call answers each of them."""
+        primary = confidence.draft_step(self.trace, 0)
+        step = PlanStep(kind="verify", args={"against": reliability.INDEPENDENT, **({"parts": parts} if parts else {})})
+        if primary is None:
+            rec = TraceStep(step=step, status="skipped", attempt=0, error="not cross-checked: there is no draft",
+                            check_outcome="not_run")
+        elif self.ledger is not None and next_call_cap(self.ledger, "verify") == 0:
+            rec = TraceStep(step=step, status="skipped", attempt=0, check_outcome="budget_exhausted",
+                            error="not cross-checked: the request budget has no call left for it (no call made)")
+        else:
+            vtier, why = reliability.cheapest_cross_checker(self.gw, primary.step.tier)
+            if vtier is None:
+                rec = TraceStep(step=step, status="skipped", attempt=0, error=why, check_outcome="no_verifier")
+            else:
+                rec = TraceStep(step=step.model_copy(update={"tier": vtier}), started_at=time.time(), attempt=0,
+                                trigger=f"knowledge check: {why}")
+                t0 = time.perf_counter()
+                try:
+                    msgs = (factcheck.messages_parts(self.trace.query, parts) if parts
+                            else factcheck.messages(self.trace.query,
+                                                    enumeration=confidence.enumeration_check(self.trace)))
+                    rec.output = self._call(rec, msgs, kind="verify")
+                    if rec.model == primary.model:
+                        rec.status, rec.check_outcome = "failed", "duplicate_model"
+                        rec.error = (f"not cross-checked: the independent answer came from the drafter's own model "
+                                     f"({rec.model}), so it is not independent")
+                    elif confidence.length_limited(rec):
+                        rec.status, rec.check_outcome = "failed", "truncated"
+                        rec.error = f"not cross-checked: the independent answer {confidence.truncation_note(rec)}"
+                    elif parts:
+                        factcheck.parse_parts(rec.output, len(parts))
+                    else:
+                        factcheck.parse(rec.output)
+                except BudgetExhausted as e:
+                    rec.status, rec.error, rec.check_outcome = "budget_exhausted", f"not cross-checked: {e}", \
+                        "budget_exhausted"
+                except ModelCallError as e:
+                    rec.max_tokens = e.max_tokens
+                    rec.model, rec.cost_usd, rec.cost_unknown_reason = e.model, e.cost_usd, e.cost_unknown_reason
+                    rec.usage_missing = ["input_tokens", "output_tokens"]
+                    rec.status, rec.error = "failed", f"not cross-checked: {_err(e)}"
+                    rec.check_outcome = _call_failure(rec)
+                except factcheck.MalformedAnswer as e:
+                    rec.status, rec.error, rec.check_outcome = "failed", f"not cross-checked: {e}", "malformed"
+                except Exception as e:
+                    rec.status, rec.error = "failed", f"not cross-checked: {_err(e)}"
+                    rec.check_outcome = _call_failure(rec)
+                rec.latency_ms = (time.perf_counter() - t0) * 1000
+        self.trace.steps.append(rec)
+        return rec
 
     def _call(self, rec: TraceStep, messages: list[Message], kind: str | None = None) -> str:
         """One model call (budgeted when a ledger exists); metrics recorded on rec.
@@ -262,29 +418,47 @@ class _Run:
         rec.usage_missing = list(res.usage_missing)
         rec.cost_usd, rec.cost_unknown_reason = res.cost_usd, res.cost_unknown_reason
         rec.finish_reason = res.finish_reason
+        rec.reasoning_tokens = res.reasoning_tokens
         if not res.ok:
+            rec.provider_error = res.provider_error  # sanitized diagnostics (status, type, code, message)
             raise RuntimeError(res.error)
         return res.text
 
     def run(self, step: PlanStep, *, attempt: int | None = None, messages: list[Message] | None = None,
-            trigger: str | None = None, label: str | None = None, call_kind: str | None = None) -> TraceStep:
+            trigger: str | None = None, label: str | None = None, call_kind: str | None = None,
+            fallback: bool = False) -> TraceStep:
         """Run one step, append its record, and set self.halt on failure/block."""
         label = label or f"{step.kind} step"
-        if step.kind == "verify":
+        if step.kind == "verify" and not fallback:
             primary = confidence.draft_step(self.trace, attempt)
             if confidence.length_limited(primary):  # never released, so a verdict could not help
                 rec = TraceStep(step=step, status="skipped", attempt=attempt,
                                 error=f"not verified: {confidence.truncation_note(primary)}")
                 self.trace.steps.append(rec)
                 return rec
+            cross = step.args.get("against") == reliability.CROSS_CHECK
             if step.args.get("against") == confidence.REFERENCE_CHECK and self.reference is None:
-                # Nothing to check against: no call, and the answer is never described as source-verified.
-                rec = TraceStep(step=step, status="skipped", attempt=attempt,
-                                error="not source-verified: no matching reference, so there was nothing to "
-                                      "verify against (no call made)")
-                self.trace.steps.append(rec)
-                return rec
-            vtier, why = confidence.choose_verifier(self.gw, primary.step.tier)
+                if not reliability.enabled(self.trace.plan):
+                    # Nothing to check against: no call, and the answer is never described as source-verified.
+                    rec = TraceStep(step=step, status="skipped", attempt=attempt,
+                                    error="not source-verified: no matching reference, so there was nothing to "
+                                          "verify against (no call made)")
+                    self.trace.steps.append(rec)
+                    return rec
+                # Opt-in fact policy: no source to check against, so a bounded cross-check by another model.
+                step = step.model_copy(update={"args": {"against": reliability.CROSS_CHECK, "replaces": "reference"}})
+                cross = True
+            if cross:
+                skip = None
+                if self.ledger is not None and next_call_cap(self.ledger, "verify") == 0:
+                    skip = "not cross-checked: the request budget has no call left for it (no call made)"
+                vtier, why = (None, skip) if skip else reliability.cheapest_cross_checker(self.gw, primary.step.tier)
+                if vtier is None:  # optional check: skipped, the draft is labelled as not cross-checked
+                    rec = TraceStep(step=step, status="skipped", attempt=attempt, error=why)
+                    self.trace.steps.append(rec)
+                    return rec
+            else:
+                vtier, why = confidence.choose_verifier(self.gw, primary.step.tier)
             if vtier is None:  # no distinct model configured: hold the draft, say why
                 rec = TraceStep(step=step, status="pending", error=why, attempt=attempt)
                 self.trace.steps.append(rec)
@@ -305,6 +479,16 @@ class _Run:
                         rec.output, rec.source, rec.source_urls = m.passage.text, m.passage.source, list(m.passage.urls)
                     else:  # none or ambiguous: visible, and no passage is attached
                         rec.status, rec.output = "not_applicable", m.detail
+                        if m.status == "ambiguous" and reliability.enabled(self.trace.plan):
+                            # Opt-in fact policy: several people match; ask which one (no model call).
+                            names = list(getattr(m, "candidates", ()) or ())
+                            ask = (f"Which person do you mean: {', '.join(names[:-1])} or {names[-1]}?"
+                                   if len(names) > 1 else f"Do you mean {names[0]}? Please give the full name."
+                                   if names else f"Which person called '{m.asked}' do you mean? Please give the full name.")
+                            self.trace.clarification = Clarification(code="ambiguous_entity", reason=m.detail,
+                                                                     question=ask)
+                            self.halt = "needs_clarification"
+                            self.trace.stop_reason = f"needs clarification: {m.detail}"
 
             elif step.kind == "retrieval":
                 if self.retriever is None:
@@ -316,24 +500,43 @@ class _Run:
                 rec.output, rec.source = p.text, p.source
 
             elif step.kind == "tool":
-                handler = self.tools.get(step.tool)
-                if handler is None:
-                    raise LookupError(f"no handler configured for tool '{step.tool}'")
-                r = handler(self.trace.query, list(self.passages))
+                r = self.call_tool(step)
                 if not isinstance(r, ToolResult):
                     raise TypeError(f"tool returned {type(r).__name__}, expected ToolResult")
-                if r.status == "error":
-                    raise RuntimeError(r.detail or "tool reported an error")
-                rec.output = r.output or r.detail
-                if r.status == "ok":
-                    self.tool_results.append((step.tool, r))
-                else:
+                if r.evidence is not None:  # trusted reference: the source-linked record
+                    rec.evidence, rec.source_urls = r.evidence, list(r.evidence.source_urls)
+                if r.measurement is not None:  # offline media tools: the structured measurement (numbers only)
+                    rec.measurement = r.measurement
+                if r.status == "error" and r.error_kind == "ambiguous":
+                    # The question leaves something essential open: ask, never guess or call a model.
+                    rec.status, rec.output = "not_applicable", f"needs clarification: {r.detail}"
+                    self.trace.clarification = Clarification(
+                        code="ambiguous_reference" if step.tool == REFERENCE_TOOL else "ambiguous_calculation",
+                        reason=r.detail,
+                        question=r.clarification or f"Could you clarify the question? The calculator found: {r.detail}")
+                    self.halt = "needs_clarification"
+                    self.trace.stop_reason = f"needs clarification: {r.detail}"
+                elif r.status == "error" and r.error_kind == "unsupported_calculation":
+                    # Well-formed language the calculator does not handle: the model answers, and the
+                    # trace says plainly that no calculator result backs it (never "calculator-verified").
                     rec.status = "not_applicable"
+                    rec.output = (f"{confidence.UNSUPPORTED_CALC_PREFIX}: {r.detail}; the answer's arithmetic is the "
+                                  f"model's own and was not checked by the calculator")
+                elif r.status == "error":
+                    raise RuntimeError(r.detail or "tool reported an error")
+                else:
+                    rec.output = r.output or r.detail
+                    if r.status == "ok":
+                        self.tool_results.append((step.tool, r))
+                    else:
+                        rec.status = "not_applicable"
 
             elif step.kind == "model":
                 messages = messages or build_messages(self.trace.query, self.passages, self.tool_results,
-                                                      self.answer_length, reference=self.reference is not None)
-                text = self._call(rec, messages, call_kind)
+                                                      self.answer_length, reference=self.reference is not None,
+                                                      extra=self.extra)
+                # The planned first answer may have its own cap (adaptive first-call allocation).
+                text = self._call(rec, messages, call_kind or ("first_call" if attempt == 0 else None))
                 if text.strip():
                     rec.output = text  # original formatting kept
                 elif self.blank_truncation_is_attempt and confidence.length_limited(rec):
@@ -367,7 +570,38 @@ class _Run:
             self.trace.stop_reason = f"{label} failed: {rec.error}"
         rec.latency_ms = (time.perf_counter() - t0) * 1000
         self.trace.steps.append(rec)
+        if (rec.status == "failed" and rec.provider_error is not None and rec.provider_error.recoverable
+                and step.kind in ("model", "verify") and not fallback):
+            return self._provider_fallback(rec, attempt=attempt, messages=messages, label=label, call_kind=call_kind)
         return rec
+
+    def _provider_fallback(self, failed: TraceStep, *, attempt: int | None, messages: list[Message] | None,
+                           label: str, call_kind: str | None) -> TraceStep:
+        """ONE bounded retry on another configured model after a provider failure classified as recoverable
+        (the model is unavailable, or it emitted a native tool call although no tool was offered). Never for
+        auth errors, refusals, rate limits, timeouts or unexplained 400s. Native tools are never enabled.
+        The failed call stays on the trace (charged); the fallback goes through the same budget ledger, keeps
+        the step's kind (a verify step is still a verify step) and records its trigger. No fallback model, or
+        no budget left: the original failure stands."""
+        kind = call_kind or ("first_call" if failed.step.kind == "model" and attempt == 0 else failed.step.kind)
+        tier, why = provider_fallback_tier(self.gw, self.trace, failed)
+        if tier is None:
+            failed.error = f"{failed.error}; no fallback: {why}"
+            self.trace.stop_reason = f"{label} failed: {failed.error}"
+            return failed
+        if self.ledger is not None and next_call_cap(self.ledger, kind) == 0:
+            failed.error = f"{failed.error}; no fallback: the request budget has no call left for it"
+            self.trace.stop_reason = f"{label} failed: {failed.error}"
+            return failed
+        self.halt, self.trace.stop_reason = None, None
+        pe = failed.provider_error
+        trigger = (f"provider fallback: {failed.step.tier} ({failed.model}) failed with {pe.category}"
+                   f"{f' (HTTP {pe.http_status})' if pe.http_status else ''}; one retry on {tier} "
+                   f"({self.gw.spec(tier).model}): {why}")
+        if failed.trigger:
+            trigger = f"{failed.trigger}; {trigger}"
+        return self.run(failed.step.model_copy(update={"tier": tier}), attempt=attempt, messages=messages,
+                        trigger=trigger, label=f"{label} (provider fallback)", call_kind=call_kind, fallback=True)
 
 
 def _check(trace: Trace, attempt: int) -> tuple[ConfidenceAssessment | None, str | None]:
@@ -378,6 +612,35 @@ def _check(trace: Trace, attempt: int) -> tuple[ConfidenceAssessment | None, str
         err = f"confidence check failed: {_err(e)}"
         return ConfidenceAssessment(score=confidence.BASE, threshold=confidence.ACCEPT_THRESHOLD,
                                     decision="withhold", reasons=[err]), err
+
+
+def _clarification_trace(query: str, plan: Plan, estimate: Estimate) -> Trace:
+    """The estimate says the question cannot be answered as written: no step runs, no model is called.
+    The plan and an untouched budget are kept so the trace reads like any other."""
+    validate_plan(plan)
+    plan = plan.model_copy(deep=True)
+    trace = Trace(query=query, plan=plan, estimate=estimate,
+                  budget=new_ledger(plan.budget) if plan.budget is not None else None)
+    for step in plan.steps:
+        trace.steps.append(TraceStep(step=step, status="skipped",
+                                     attempt=0 if step.kind in ("model", "verify") else None))
+    trace.clarification = estimate.clarification
+    trace.status = trace.stop_code = "needs_clarification"
+    trace.stop_reason = f"needs clarification: {estimate.clarification.reason}"
+    return trace
+
+
+def _completed(trace: Trace, done) -> Trace:
+    """Release a deterministic answer (zero model calls); the assessment says what backs it."""
+    trace.completion = done
+    evidence = "retrieved_evidence" if done.source == "trusted_reference" else "tool_evidence"
+    trace.assessment = ConfidenceAssessment(
+        score=0.8, threshold=confidence.ACCEPT_THRESHOLD, decision="accept", evidence=evidence,
+        reasons=[f"answered by the {deterministic.SOURCE_LABEL.get(done.source, done.source)} ({done.detail}) with no model call",
+                 *(f"validated: {v}" for v in done.validation)])
+    trace.confidence = trace.assessment.score
+    trace.status, trace.stop_code, trace.answer = "complete", "accepted", done.answer
+    return trace
 
 
 def _run_planned(gw: Gateway, query: str, plan: Plan, retriever: Retriever | None,
@@ -394,7 +657,22 @@ def _run_planned(gw: Gateway, query: str, plan: Plan, retriever: Retriever | Non
     run.blank_truncation_is_attempt = adaptive
     for step in plan.steps:
         attempt = 0 if step.kind in ("model", "verify") else None
-        if run.halt:
+        if (adaptive and step.kind == "model" and not run.halt and run.completion is None
+                and plan.completion_policy == "deterministic"):
+            t0 = time.perf_counter()
+            done, why = deterministic.complete(trace, estimate, run.tool_results, lambda name: run.call_tool(
+                next(s for s in plan.steps if s.kind == "tool" and s.tool == name)),
+                recheck=lambda name: getattr(run.tools.get(name), "recheck", None))
+            if done is not None:
+                done.local_ms = round((time.perf_counter() - t0) * 1000, 3)
+                run.completion = done
+            else:
+                trace.completion_note = f"model path: {why}"
+        if run.completion is not None and step.kind in ("model", "verify"):
+            trace.steps.append(TraceStep(step=step, status="skipped", attempt=attempt,
+                                         error=f"not needed: {deterministic.SOURCE_LABEL.get(run.completion.source, run.completion.source)} answered the "
+                                               f"question deterministically (no model call)"))
+        elif run.halt:
             trace.steps.append(TraceStep(step=step, status="skipped", attempt=attempt))
         else:
             run.run(step, attempt=attempt)
@@ -421,8 +699,12 @@ def execute_unchecked(
     step are rejected, since nothing here would act on a verdict."""
     if any(s.kind == "verify" for s in plan.steps):
         raise InvalidPlanError("execute_unchecked runs no verification; remove the verify step")
+    if estimate is not None and estimate.clarification is not None:
+        return _clarification_trace(query, plan, estimate)
     trace, run = _run_planned(gw, query, plan, retriever, tools, estimate)
-    if run.halt == "budget_exhausted":
+    if run.halt == "needs_clarification":
+        trace.status = trace.stop_code = "needs_clarification"
+    elif run.halt == "budget_exhausted":
         trace.status, trace.stop_code = "budget_exhausted", "budget_exhausted"
     elif run.halt == "failed":
         trace.status, trace.stop_code = "failed", "step_failed"
@@ -442,15 +724,60 @@ def execute(
     estimate: Estimate | None = None,
     references: ReferenceLookup | None = None,
 ) -> Trace:
+    # 0. Deterministic clarification: ask instead of answering (no step runs, no model call).
+    if estimate is not None and estimate.clarification is not None:
+        return _clarification_trace(query, plan, estimate)
+    # 0b. Knowledge checks: a factual question about an unspecified role or entity ("Who is the president?")
+    # is clarified before any call (deterministic rule in neuroroute.knowledge).
+    k = estimate.knowledge if estimate is not None else None
+    if (reliability.knowledge_enabled(plan) and k is not None and k.kind == "ambiguous_factual"
+            and k.clarification_question):
+        est = estimate.model_copy(update={"clarification": Clarification(
+            code="ambiguous_entity", reason=k.reason or "the question does not say which one is meant",
+            question=k.clarification_question)})
+        return _clarification_trace(query, plan, est)
+    # 0c. Knowledge checks: a compound question with a comparison that cannot be made as asked ("is it hotter
+    # than 500 grams?" after a mass) is clarified before any call; no physical reading is assumed.
+    bad = next((p for p in (k.parts or []) if p.clarification), None) if k is not None else None
+    if reliability.knowledge_enabled(plan) and bad is not None:
+        est = estimate.model_copy(update={"clarification": Clarification(
+            code="incompatible_comparison", question=bad.clarification,
+            reason=f"part '{bad.text}' compares quantities that cannot be compared as asked")})
+        return _clarification_trace(query, plan, est)
     # 1. The planned route, once.
     trace, run = _run_planned(gw, query, plan, retriever, tools, estimate, adaptive=True, references=references)
+    if run.completion is not None:  # EXPERIMENTAL deterministic completion: zero model calls
+        return _completed(trace, run.completion)
     verify_each = any(s.kind == "verify" for s in plan.steps)
+    # Knowledge checks: a knowledge-dependent answer with no trusted evidence gets one independent answer
+    # from a different model (planned and budgeted; see planning.knowledge_aware).
+    # A compound question (neuroroute.coverage): one call answers the factual parts that no local source answers,
+    # even when a trusted record answers another part (that record never validates them).
+    # EXPERIMENTAL knowledge_checks_scoped: a first draft that was cut off is never released, so the check is not
+    # spent on it; it runs on the first complete draft instead (see the loop below).
+    if (not run.halt and trace.plan.knowledge_check == reliability.INDEPENDENT
+            and confidence.draft_step(trace, 0) is not None
+            and not (reliability.scope_checks(trace.plan) and confidence.length_limited(confidence.draft_step(trace, 0)))):
+        _independent_check(run, trace, query)
+    # Opt-in fact policy: arithmetic the calculator could not read gets one bounded cross-check of the first
+    # draft (skipped, with the reason recorded, when the budget has no call left for it).
+    if (not run.halt and not verify_each and reliability.enabled(trace.plan)
+            and confidence.uninterpreted_calculation(trace) is not None
+            and confidence.draft_step(trace, 0) is not None):
+        run.run(PlanStep(kind="verify", args={"against": reliability.CROSS_CHECK}), attempt=0,
+                label="cross-check")
 
     # 2. Check the latest attempt; accept, terminate, or regenerate one tier up.
     attempt = 0
     while True:
+        if (reliability.scope_checks(trace.plan) and not run.halt
+                and trace.plan.knowledge_check == reliability.INDEPENDENT
+                and confidence.independent_step(trace) is None
+                and (d := confidence.draft_step(trace, attempt)) is not None and not confidence.length_limited(d)):
+            _independent_check(run, trace, query)   # deferred past a cut-off first draft
         assessment, check_error = _check(trace, attempt)
-        model_rec = next((s for s in trace.steps if s.step.kind == "model" and s.attempt == attempt), None)
+        model_rec = confidence.draft_step(trace, attempt) or next(
+            (s for s in trace.steps if s.step.kind == "model" and s.attempt == attempt), None)
         if assessment is not None:  # a failed regeneration keeps the previous check on top
             if model_rec is not None:
                 model_rec.assessment = assessment
@@ -459,7 +786,9 @@ def execute(
         latest_draft = latest.output if latest is not None else ""
 
         if run.halt:  # earlier execution outcome wins
-            if run.halt == "budget_exhausted":
+            if run.halt == "needs_clarification":
+                trace.status = trace.stop_code = "needs_clarification"
+            elif run.halt == "budget_exhausted":
                 trace.status, trace.stop_code = "budget_exhausted", "budget_exhausted"
             else:
                 trace.status, trace.stop_code = "failed", "step_failed"
@@ -486,7 +815,18 @@ def execute(
 
         # decision == "escalate": a completed check rejected this draft.
         why_rejected = "; ".join(assessment.reasons)
-        if same_model_retry_allowed(trace, latest):
+        retry = same_model_retry_allowed(trace, latest)
+        tier, note = (latest.step.tier, "") if retry else escalation_tier(gw, trace)
+        blocked = cutoff_followup_blocked(trace, latest, "truncation_retry" if retry else "model") if tier else None
+        if blocked:  # EXPERIMENTAL adaptive first-call policy: no follow-up with a cap that is not larger
+            trace.steps.append(TraceStep(step=PlanStep(kind="model", tier=tier), status="budget_exhausted",
+                                         attempt=attempt + 1, error=blocked,
+                                         trigger=f"attempt {attempt} ({latest.step.tier}, {latest.model}) rejected: "
+                                                 f"{why_rejected}"))
+            trace.status, trace.stop_code, trace.draft = "budget_exhausted", "budget_exhausted", latest_draft
+            trace.stop_reason = f"follow-up not attempted: {blocked}; latest draft (attempt {attempt}) rejected: {why_rejected}"
+            break
+        if retry:
             # EXPERIMENTAL: one retry on the same model with the budget's larger truncation-retry cap.
             retry_cap = trace.budget.limits.max_tokens_per_truncation_retry
             trigger = (f"attempt {attempt} ({latest.step.tier}, {latest.model}) was cut off at its output cap "
@@ -498,7 +838,7 @@ def execute(
                 PlanStep(kind="model", tier=latest.step.tier), attempt=attempt, trigger=trigger,
                 label="same-model retry with a larger cap", call_kind="truncation_retry",
                 messages=retry_messages(query, run.passages, run.tool_results, latest_draft, assessment.reasons,
-                                        run.answer_length, reference=run.reference is not None),
+                                        run.answer_length, reference=run.reference is not None, extra=run.extra),
             )
             if rec.status != "budget_exhausted":
                 trace.escalations += 1
@@ -507,7 +847,6 @@ def execute(
             if not run.halt and verify_each:
                 run.run(PlanStep(kind="verify"), attempt=attempt)
             continue
-        tier, note = escalation_tier(gw, trace)
         if tier is None:  # checked before budget: no stronger model wins
             trace.status, trace.stop_code, trace.draft = "needs_escalation", "no_stronger_model", latest_draft
             trace.stop_reason = (f"no stronger model: {note}; latest draft (attempt {attempt}, "
@@ -521,7 +860,7 @@ def execute(
             PlanStep(kind="model", tier=tier), attempt=attempt, trigger=trigger,
             label=f"escalation to {tier}",
             messages=retry_messages(query, run.passages, run.tool_results, latest_draft, assessment.reasons,
-                                    run.answer_length, reference=run.reference is not None),
+                                    run.answer_length, reference=run.reference is not None, extra=run.extra),
         )
         if rec.status != "budget_exhausted":  # the call reached the gateway, even if it failed
             trace.escalations += 1
@@ -529,4 +868,6 @@ def execute(
             trace.stop_reason += f"; latest draft (attempt {attempt - 1}) rejected: {why_rejected}"
         if not run.halt and verify_each:
             run.run(PlanStep(kind="verify"), attempt=attempt)
+    # Knowledge checks: what verification the answer required, what happened, and why it was withheld.
+    trace.knowledge_verification = confidence.knowledge_verification(trace)
     return trace

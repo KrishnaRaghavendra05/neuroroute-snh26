@@ -176,7 +176,7 @@ def no_usage_run(tmp_path):
 def test_dashboard_labels_a_successful_reply_without_usage(no_usage_run, monkeypatch):
     from streamlit.testing.v1 import AppTest
     monkeypatch.setenv("NEUROROUTE_RUNS_DIR", str(no_usage_run.parent))
-    at = AppTest.from_file(str(ROOT / "dashboard" / "app.py"), default_timeout=30).run()
+    at = AppTest.from_file(str(ROOT / "dashboard" / "pages" / "Benchmark_runs.py"), default_timeout=30).run()
     assert not at.exception
     cell = at.table[0].value.loc["Estimated total cost (USD)", "Adaptive NeuroRoute"]
     assert cell == f"incomplete (known-cost subtotal $0; usage unavailable: {SMALL})"

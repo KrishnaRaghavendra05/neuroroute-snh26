@@ -14,9 +14,11 @@ from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 
 from neuroroute.api import MISSING_KEY
+from strip_helpers import metric_strip
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "dashboard"))
+from live_view import md  # noqa: E402
 import live_client  # noqa: E402
 
 PAGE = str(ROOT / "dashboard" / "pages" / "2_Live_Ask.py")
@@ -90,7 +92,7 @@ def submit(at, text):
 
 
 def metrics(at):
-    return {m.label: m.value for m in at.metric}
+    return metric_strip(at)
 
 
 def page_text(at):
@@ -145,7 +147,8 @@ def test_successful_answer_with_steps_confidence_budget_and_time(http):
     http(ok(trace()))
     at = submit(page(), Q1)
     m = metrics(at)
-    assert m["Model calls (used / allowed)"] == "1 / 2" and m["Escalations"] == "0"
+    assert m["Model calls (used / allowed)"] == "1 / 2" and m["Tier escalations"] == "0"
+    assert m["Same-model retries"] == "0" and m["Verification calls"] == "0"
     assert m["Estimated cost"] == "$0.0000413"
     assert m["Request time (client, end to end)"].endswith(" ms")
     text = page_text(at)
@@ -173,7 +176,9 @@ def test_escalation_labels_the_rejected_draft(http):
     assert list(table["tier or tool"]) == ["calculator", "small", "medium"]
     assert list(table["detail"])[1:] == ["rejected draft (not released): The answer is 110874.",
                                          "released answer: The answer is 110873."]
-    assert metrics(at)["Model calls (used / allowed)"] == "2 / 2" and metrics(at)["Escalations"] == "1"
+    m = metrics(at)
+    assert m["Model calls (used / allowed)"] == "2 / 2" and m["Tier escalations"] == "1"
+    assert m["Same-model retries"] == "0" and m["Verification calls"] == "0"
 
 
 def test_withheld_trace_shows_status_reason_and_labelled_draft(http):
@@ -186,8 +191,10 @@ def test_withheld_trace_shows_status_reason_and_labelled_draft(http):
     http(ok(t))
     at = submit(page(), Q2)
     assert not at.success  # HTTP 200, but nothing was released
-    assert at.error[0].value == ("**No answer released.** Terminal status `budget_exhausted`, "
-                                 "stop code `budget_exhausted`.")
+    # a draft existed but was held back: a warning, distinct from both an answer and a failure
+    assert not at.error
+    assert at.warning[0].value.startswith("**Answer withheld.**")
+    assert "Terminal status `budget_exhausted`, stop code `budget_exhausted`." in " ".join(m.value for e in at.expander if e.label == "Diagnostic details" for m in e.markdown)
     text = page_text(at)
     assert "**Why:** regeneration blocked: model-call limit reached (2/2 calls used)" in text
     assert "**Withheld draft (not released):**" in text and at.code[0].value == "The answer is 110874."
@@ -203,7 +210,8 @@ def test_failed_trace_without_a_draft(http):
                               error="RuntimeError: TimeoutError: read timed out")])))
     at = submit(page(), Q1)
     text = page_text(at)
-    assert "Terminal status `failed`, stop code `step_failed`" in at.error[0].value
+    assert at.error[0].value.startswith("**No answer released.**")
+    assert "Terminal status `failed`, stop code `step_failed`" in " ".join(m.value for e in at.expander if e.label == "Diagnostic details" for m in e.markdown)
     assert "**Why:** model step failed: RuntimeError: TimeoutError: read timed out" in text
     assert "No confidence decision was recorded" in text and not at.code
     assert at.table[0].value["detail"].iloc[0] == ("call did not produce a draft: "
@@ -247,7 +255,7 @@ def test_numeric_zero_cost_shows_as_zero_dollars(http):
 def test_errors_show_actionable_messages(http, response, kind, phrases):
     rec = http(response)
     at = submit(page(), Q1)
-    assert len(rec.requests) == 1 and not at.success and not at.metric
+    assert len(rec.requests) == 1 and not at.success and not metrics(at)
     message = at.error[0].value
     assert all(p in message for p in phrases), message
     rec2 = http(response)  # the client alone: same classification, one attempt, no retry
@@ -260,21 +268,21 @@ def test_failed_second_submission_never_shows_the_first_answer(http):
     assert at.success[0].value == "**Answer:** Tokyo is the capital of Japan."
     at = submit(at, Q2)
     assert len(rec.requests) == 2 and rec.requests[1][2] == {"query": Q2, "answer_length": "auto"}
-    assert not at.success and not at.metric and not at.table
-    assert at.markdown[0].value == f"**Question:** {Q2}"
+    assert not at.success and not metrics(at) and not at.table
+    assert at.markdown[0].value == f"**Question:** {md(Q2)}"
     assert "Cannot reach the NeuroRoute API" in at.error[0].value
     assert "Tokyo" not in page_text(at)
 
 
 def assert_nothing_from_before(at):
-    assert not at.success and not at.metric and not at.table and not at.code
+    assert not at.success and not metrics(at) and not at.table and not at.code
     assert "Tokyo" not in page_text(at) and "**Question:**" not in page_text(at)
 
 
 def test_blank_submission_after_a_success_clears_the_old_answer(http):
     rec = http(ok(trace()), ok(trace(answer="Paris is the capital of France.")))
     at = submit(page(), Q1)
-    assert at.success[0].value == "**Answer:** Tokyo is the capital of Japan." and len(at.metric) == 4
+    assert at.success[0].value == "**Answer:** Tokyo is the capital of Japan." and len(metrics(at)) == 10
     at = submit(at, "  \n\t ")
     assert len(rec.requests) == 1  # blank: nothing sent
     assert [w.value for w in at.warning] == ["Type a question first. Nothing was sent."]
@@ -303,8 +311,8 @@ def test_complete_trace_without_a_released_answer_is_a_bad_response(http, body):
     assert at.success  # control: the first answer was shown
     at = submit(at, Q2)
     assert len(rec.requests) == 2 and rec.requests[1][2] == {"query": Q2, "answer_length": "auto"}
-    assert at.markdown[0].value == f"**Question:** {Q2}" and len(at.markdown) == 2
-    assert not at.success and not at.metric and not at.table and "Tokyo" not in page_text(at)
+    assert at.markdown[0].value == f"**Question:** {md(Q2)}" and len(at.markdown) == 2
+    assert not at.success and not metrics(at) and not at.table and "Tokyo" not in page_text(at)
     assert "trace marked complete but no released answer" in at.error[0].value
     assert "did not return a usable trace" in page_text(at)
     rec2 = http(ok(body))
@@ -324,9 +332,10 @@ def test_withheld_trace_with_no_answer_is_still_shown(http, status, stop_code, r
     rec = http(ok(body))
     at = submit(page(), Q2)
     assert len(rec.requests) == 1 and not at.success
-    assert at.error[0].value == f"**No answer released.** Terminal status `{status}`, stop code `{stop_code}`."
+    assert at.error[0].value.startswith("**No answer released.**")
+    assert f"Terminal status `{status}`, stop code `{stop_code}`." in " ".join(m.value for e in at.expander if e.label == "Diagnostic details" for m in e.markdown)
     assert f"**Why:** {reason}" in page_text(at)
-    assert "no released answer" not in page_text(at) and len(at.metric) == 4 and at.table
+    assert "no released answer" not in page_text(at) and len(metrics(at)) == 10 and at.table
 
 
 # ---- integration: a real /ask response (fixture provider) ------------------------------------------------
@@ -368,7 +377,9 @@ def test_integration_with_a_real_ask_response(real_api):
     assert table["detail"].iloc[1].startswith("rejected draft (not released): The answer is 110874.")
     assert table["detail"].iloc[2] == "released answer: The answer is 110873."
     m = metrics(at)
-    assert m["Model calls (used / allowed)"] == "2 / 2" and m["Escalations"] == "1"
+    assert m["Model calls (used / allowed)"] == "2 / 2" and m["Tier escalations"] == "1"
+    assert m["Same-model retries"] == "0" and m["Verification calls"] == "0"
+    assert "**Evidence:** Supported by tool evidence" in page_text(at)
     assert m["Estimated cost"].startswith("$") and m["Estimated cost"] != "$0"
     text = page_text(at)
     assert "**Decision:** `accept` (heuristic score" in text and "Sum of step times (trace.total_latency_ms):" in text

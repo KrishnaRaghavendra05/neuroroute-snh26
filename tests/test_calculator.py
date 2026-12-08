@@ -208,9 +208,10 @@ def test_changed_corpus_changes_total(tmp_path):
 
 def test_ambiguous_room_fee_blocks_model(retriever):
     trace, prov = run(AMBIGUOUS_Q, retriever)
-    assert kinds(trace) == [("retrieval", "ok"), ("tool", "failed"), ("model", "skipped")]
-    assert "specify the type" in trace.steps[1].error
-    assert trace.status == "failed" and prov.prompts == []
+    assert kinds(trace) == [("retrieval", "ok"), ("tool", "not_applicable"), ("model", "skipped")]
+    assert "specify the type" in trace.steps[1].output
+    assert trace.status == trace.stop_code == "needs_clarification" and prov.prompts == []
+    assert trace.clarification.code == "ambiguous_calculation" and "Which type do you mean?" in trace.clarification.question
 
 
 # ---- regressions: partial evaluation and wrong-type rates ---------------------------

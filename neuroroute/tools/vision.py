@@ -27,12 +27,13 @@ import io
 
 from PIL import Image, UnidentifiedImageError
 
-from neuroroute.schemas import ToolResult
+from neuroroute.schemas import MediaMeasurement, ToolResult
 
 TOOL_NAME = "vision_red_blue"
 MAX_IMAGE_BYTES = 1_000_000        # decoded PNG size
 MAX_PIXELS = 1_000_000             # width x height
 MAX_SIDE = 4096                    # either dimension
+HISTOGRAM_COLOURS = 4096           # count_red_blue: use the colour histogram up to this many distinct colours
 _MAX_B64_CHARS = (MAX_IMAGE_BYTES + 2) // 3 * 4
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -78,40 +79,75 @@ def decode_png(data: str) -> bytes:
 
 
 def count_red_blue(png_bytes: bytes) -> tuple[int, int, int, int]:
-    """(red, blue, other visible, fully transparent) pixel counts."""
+    """(red, blue, other visible, fully transparent) pixel counts. Pillow's C colour histogram (getcolors) gives
+    each distinct RGBA value once with its pixel count, so the rule runs once per colour instead of per pixel
+    (same rule, same counts) when the image has at most HISTOGRAM_COLOURS distinct colours."""
     with Image.open(io.BytesIO(png_bytes)) as img:
         rgba = img.convert("RGBA")
+    # Few distinct colours (drawings, charts): Pillow's C histogram, one rule check per colour. Many (photos, noise):
+    # one rule check per pixel. Both apply the same rule to every pixel exactly once.
+    colours = rgba.getcolors(HISTOGRAM_COLOURS)
+    if colours is None:
+        pixels = getattr(rgba, "get_flattened_data", None) or rgba.getdata  # Pillow 12 renamed getdata
+        colours = ((1, p) for p in pixels())
     red = blue = other = transparent = 0
-    pixels = getattr(rgba, "get_flattened_data", None) or rgba.getdata  # Pillow 12 renamed getdata
-    for r, g, b, a in pixels():
+    for n, (r, g, b, a) in colours:
         if a == 0:
-            transparent += 1
+            transparent += n
         elif r > g and r > b:
-            red += 1
+            red += n
         elif b > r and b > g:
-            blue += 1
+            blue += n
         else:
-            other += 1
+            other += n
     return red, blue, other, transparent
+
+
+def image_size(png_bytes: bytes) -> tuple[int, int]:
+    with Image.open(io.BytesIO(png_bytes)) as img:
+        return img.size
+
+
+def result_of(red: int, blue: int) -> str:
+    """The module rule's verdict for two qualifying-pixel counts."""
+    return "none" if red == blue == 0 else "tie" if red == blue else "red" if red > blue else "blue"
+
+
+def recount_red_blue(png_bytes: bytes) -> tuple[int, int, int]:
+    """INDEPENDENT recount of (red, blue, fully transparent) with numpy array comparisons over every pixel, instead
+    of count_red_blue's per-colour histogram. Used by neuroroute.deterministic to validate a measurement before
+    any answer is released without a model."""
+    import numpy as np
+    with Image.open(io.BytesIO(png_bytes)) as img:
+        px = np.asarray(img.convert("RGBA"), dtype=np.int16)
+    r, g, b, a = px[..., 0], px[..., 1], px[..., 2], px[..., 3]
+    visible = a > 0
+    red = int(np.count_nonzero(visible & (r > g) & (r > b)))
+    blue = int(np.count_nonzero(visible & (b > r) & (b > g)))
+    return red, blue, int(np.count_nonzero(~visible))
 
 
 def compare_red_blue(png_bytes: bytes) -> ToolResult:
     """Measure which of red or blue covers more visible pixels (see module rule)."""
     try:
         red, blue, other, transparent = count_red_blue(png_bytes)
+        width, height = image_size(png_bytes)
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as e:
         return ToolResult(status="error", detail=f"could not read image: {type(e).__name__}")
-    if red == blue == 0:
-        result, summary = "none", "no qualifying red or blue pixels"
-    elif red == blue:
-        result, summary = "tie", f"red and blue cover the same number of pixels ({red})"
-    elif red > blue:
-        result, summary = "red", f"red covers more ({red} red vs {blue} blue pixels)"
+    result = result_of(red, blue)
+    if result == "none":
+        summary = "no qualifying red or blue pixels"
+    elif result == "tie":
+        summary = f"red and blue cover the same number of pixels ({red})"
+    elif result == "red":
+        summary = f"red covers more ({red} red vs {blue} blue pixels)"
     else:
-        result, summary = "blue", f"blue covers more ({blue} blue vs {red} red pixels)"
+        summary = f"blue covers more ({blue} blue vs {red} red pixels)"
     return ToolResult(status="ok", output=(
         f"red pixels: {red}; blue pixels: {blue}; other visible pixels: {other}; "
-        f"fully transparent pixels ignored: {transparent}; result: {result} ({summary})"))
+        f"fully transparent pixels ignored: {transparent}; result: {result} ({summary})"),
+        measurement=MediaMeasurement(kind="image_red_blue", result=result, width=width, height=height, red=red,
+                                     blue=blue, other=other, transparent=transparent))
 
 
 def missing_image(query: str, passages) -> ToolResult:
@@ -122,7 +158,9 @@ def missing_image(query: str, passages) -> ToolResult:
 
 
 def image_handler(png_bytes: bytes):
-    """Request-local tool handler bound to this request's validated PNG bytes."""
+    """Request-local tool handler bound to this request's validated PNG bytes. `handle.recheck()` is the
+    independent recount of the same bytes (deterministic completion validation); nothing is stored."""
     def handle(query: str, passages) -> ToolResult:
         return compare_red_blue(png_bytes)
+    handle.recheck = lambda: recount_red_blue(png_bytes)
     return handle

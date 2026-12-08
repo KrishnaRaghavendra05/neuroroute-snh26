@@ -1,0 +1,5 @@
+measure,n,both,optimized_only,reliable_only,neither,optimized,reliable,optimized_wilson95,reliable_wilson95,difference_pp_reliable_minus_optimized,newcombe95_pp,mcnemar_exact_p,discordant_pairs
+"automated: correct outcome, all 31",31,24,2,4,1,26/31,28/31,"[0.6737, 0.9291]","[0.751, 0.9665]",6.5,"[-10.0, 23.2]",0.6875,6
+"developer-assisted review: correct outcome, all 31",31,26,2,3,0,28/31,29/31,"[0.751, 0.9665]","[0.7928, 0.9821]",3.2,"[-12.9, 19.5]",1.0,5
+"automated: correct factual answer, 25 answerable",25,23,1,0,1,24/25,23/25,"[0.8046, 0.9929]","[0.7503, 0.9778]",-4.0,"[-18.9, 8.3]",1.0,1
+"developer-assisted review: correct factual answer, 25 answerable",25,24,1,0,0,25/25,24/25,"[0.8668, 1.0]","[0.8046, 0.9929]",-4.0,"[-19.5, 9.7]",1.0,1

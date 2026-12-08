@@ -211,7 +211,10 @@ def _is_fragment(query: str, run: re.Match, span: str) -> bool:
     """True if this stretch is only part of a larger expression the grammar can't read."""
     before = query[run.start() - 1] if run.start() else ""
     after = query[run.end()] if run.end() < len(query) else ""
-    glued = (run.group()[:1].strip() and _GLUE.match(before)) or (run.group()[-1:].strip() and _GLUE.match(after))
+    lead = run.group()[:1]
+    # ", 3/7" after a word: the comma is sentence punctuation (cleaned off the span), not glue
+    glued = ((lead.strip() and lead not in ".," and _GLUE.match(before))
+             or (run.group()[-1:].strip() and _GLUE.match(after)))
     dangling = re.match(r"[*/×÷^]|[-+]\s", span) or re.search(r"[-+*/×÷^]$", span)
     return bool(glued or dangling)
 
@@ -227,6 +230,11 @@ def find_expression(query: str) -> str | None:
     # Loose scan elsewhere. Dates, clock times and "24/7" are blanked (same rule
     # as the estimator); "open 9-5" is a range, not subtraction.
     text = RE_DATE_TIME.sub(lambda m: " " * len(m.group()), text)
+    # "$4-off voucher", "a 6-year-old", "3-bedroom": a hyphen joining a number to a word is part of an
+    # ordinary hyphenated word, not subtraction. It is marked "#" (glue), so a real expression right
+    # next to one ("3 + 5-year") is still rejected as unreadable instead of evaluated as "3 + 5".
+    text = RE_COMPOUND.sub("#", text)
+    glue_text = RE_COMPOUND.sub("#", query)
     for run in _RUN.finditer(text):
         span = _clean(run.group())
         if not re.search(r"\d", span) or _is_range(span):
@@ -236,7 +244,7 @@ def find_expression(query: str) -> str | None:
         except CalcError:
             tokens = None
         is_expr = (tokens is None and re.search(r"[-+*/×÷^]", span)) or (tokens and _has_binary_op(tokens))
-        if is_expr and _is_fragment(query, run, span):
+        if is_expr and _is_fragment(glue_text, run, span):
             raise CalcError(f"expression {span!r} is part of input the calculator cannot read")
         if is_expr:
             found.append(span)
@@ -245,8 +253,12 @@ def find_expression(query: str) -> str | None:
     return found[0] if found else None
 
 
+RE_COMPOUND = re.compile(r"(?<=\d)-(?=[A-Za-z]{2,})")
+
+
 def _clean(span: str) -> str:
-    return span.strip().rstrip(".,").strip()
+    # trailing and leading sentence punctuation: ", 4/9" is the expression "4/9"
+    return span.strip().strip(".,").strip()
 
 
 def arithmetic(expr: str) -> ToolResult:
@@ -257,7 +269,7 @@ def arithmetic(expr: str) -> ToolResult:
             raise CalcError(f"unsupported operator '{bad[0]}' ({UNSUPPORTED[bad[0]]} are not supported)")
         value = evaluate(expr)
     except CalcError as e:
-        return ToolResult(status="error", detail=f"cannot evaluate {expr!r}: {e}")
+        return ToolResult(status="error", error_kind="malformed_expression", detail=f"cannot evaluate {expr!r}: {e}")
     text, exact = fmt_number(value)
     return ToolResult(status="ok", output=f"{render(tokens)} {'=' if exact else '≈'} {text}")
 
@@ -355,15 +367,16 @@ def rate_times_count(query: str, passages: list[Passage]) -> ToolResult | None:
     if not counts or not RE_MONEY_ASK.search(query):
         return None
     if len({(n.lower(), u.lower()) for n, u in counts}) > 1:
-        return ToolResult(status="error", detail=f"several counts in the question ({', '.join(' '.join(c) for c in counts)}); cannot tell which to multiply")
+        return ToolResult(status="error", error_kind="ambiguous", detail=f"several counts in the question ({', '.join(' '.join(c) for c in counts)}); cannot tell which to multiply",
+                          clarification=f"The question mentions {', '.join(' '.join(c) for c in counts)}. Which one should the rate be multiplied by?")
     raw_n, unit = counts[0][0].lower(), counts[0][1].lower()
     n = int(raw_n) if raw_n.isdigit() else _NUMBER_WORDS[raw_n]
     if not passages:
-        return ToolResult(status="error", detail=f"needs a per-{unit} rate from evidence, but no passages were retrieved")
+        return ToolResult(status="error", error_kind="missing_evidence", detail=f"needs a per-{unit} rate from evidence, but no passages were retrieved")
     cands = _candidates(passages, unit)
     if not cands:
         sources = ", ".join(p.source for p in passages)
-        return ToolResult(status="error", detail=f"no '$... per {unit}' rate found in evidence ({sources})")
+        return ToolResult(status="error", error_kind="missing_evidence", detail=f"no '$... per {unit}' rate found in evidence ({sources})")
 
     q = _words(query)
     shared = set.intersection(*(c["label"] for c in cands))
@@ -377,13 +390,17 @@ def rate_times_count(query: str, passages: list[Passage]) -> ToolResult | None:
         else:
             why = (f"the evidence lists {len(chosen)} different per-{unit} rates and the question "
                    f"does not say which type it is asking about; specify the type")
-        return ToolResult(status="error", detail=f"cannot determine the per-{unit} rate: {why}. Options: {options}")
+        kind = "missing_evidence" if why.startswith("the evidence gives conflicting") else "ambiguous"
+        return ToolResult(status="error", error_kind=kind, detail=f"cannot determine the per-{unit} rate: {why}. Options: {options}",
+                          clarification="" if kind != "ambiguous" else
+                          f"The sources list {len(chosen)} different per-{unit} rates. Which type do you mean? Options: "
+                          + "; ".join(c["sentence"] for c in chosen))
     c = chosen[0]
     mismatch = _type_mismatch(query, c, unit)
     if mismatch:  # also applies when the evidence has a single rate
         asked, found = mismatch
         return ToolResult(
-            status="error",
+            status="error", error_kind="missing_evidence",
             detail=(f"no per-{unit} rate in the evidence for the requested type "
                     f"({' '.join(asked)}); the only matching rate is for a different type "
                     f"({' '.join(found)}): \"{c['sentence']}\" [{c['source']}]"),
@@ -463,6 +480,9 @@ def _condition(residual: str) -> str:
     return _FILLER_END.sub("", text).strip()
 
 
+RE_COND_SYMBOL = re.compile(r"\d\s*!|[\^*/+=<>%]|\d\s*-\s*\d")
+
+
 def range_count(query: str) -> ToolResult | None:
     """None if the question is not a range-counting request; otherwise ok or error."""
     from neuroroute.estimator import RE_RANGE_COUNT_ASK, is_range_count
@@ -473,19 +493,17 @@ def range_count(query: str) -> ToolResult | None:
     ranges = list(RE_COUNT_RANGE.finditer(query))
     if len(ranges) != 1:
         why = "no whole-number range 'from A to B'" if not ranges else "more than one range"
-        return ToolResult(status="error", detail=f"cannot count: {why} in the question; {_COUNT_HELP}")
+        return ToolResult(status="error", error_kind="unsupported_calculation", detail=f"cannot count: {why} in the question; {_COUNT_HELP}")
     rng = ranges[0]
-    if not RE_INCLUSIVE.search(query):
-        return ToolResult(status="error", detail="cannot count: the range must say it is inclusive "
-                                                 "('from A to B inclusive'), so both endpoints are known to count")
+    inclusive = bool(RE_INCLUSIVE.search(query))
     lo = _int(rng.group("a") or rng.group("a2") or rng.group("a3"))
     hi = _int(rng.group("b") or rng.group("b2") or rng.group("b3"))
     if hi > MAX_COUNT_VALUE:
-        return ToolResult(status="error", detail=f"cannot count: endpoints above {MAX_COUNT_VALUE:,} are not supported")
+        return ToolResult(status="error", error_kind="unsupported_calculation", detail=f"cannot count: endpoints above {MAX_COUNT_VALUE:,} are not supported")
     if lo > hi:
-        return ToolResult(status="error", detail=f"cannot count: the range starts at {lo:,}, after its end {hi:,}")
+        return ToolResult(status="error", error_kind="unsupported_calculation", detail=f"cannot count: the range starts at {lo:,}, after its end {hi:,}")
     if hi - lo + 1 > MAX_COUNT_RANGE:  # checked before enumerating anything
-        return ToolResult(status="error", detail=f"cannot count: the range has {hi - lo + 1:,} integers; "
+        return ToolResult(status="error", error_kind="unsupported_calculation", detail=f"cannot count: the range has {hi - lo + 1:,} integers; "
                                                  f"at most {MAX_COUNT_RANGE:,} are supported")
 
     ask = RE_RANGE_COUNT_ASK.search(query)
@@ -512,39 +530,117 @@ def range_count(query: str) -> ToolResult | None:
         c = _int(c_text) if c_text else None
         divisors = [d for d in (a, b, c) if d is not None]
         if any(d == 0 for d in divisors):
-            return ToolResult(status="error", detail="cannot count: divisibility by 0 is undefined")
+            return ToolResult(status="error", error_kind="unsupported_calculation", detail="cannot count: divisibility by 0 is undefined")
         if any(d > MAX_COUNT_VALUE for d in divisors):
-            return ToolResult(status="error", detail=f"cannot count: divisors above {MAX_COUNT_VALUE:,} are not supported")
-        count = sum(1 for n in range(first, hi + 1)
-                    if (n % a == 0 or (b is not None and n % b == 0)) and not (c is not None and n % c == 0))
+            return ToolResult(status="error", error_kind="unsupported_calculation", detail=f"cannot count: divisors above {MAX_COUNT_VALUE:,} are not supported")
+        def _meets(n: int) -> bool:
+            return (n % a == 0 or (b is not None and n % b == 0)) and not (c is not None and n % c == 0)
+        count = sum(1 for n in range(first, hi + 1) if _meets(n))
         rule = f"divisible by {a}" if b is None else f"divisible by {a} or by {b} (once if by both)"
         if c is not None:
             rule += f", and not divisible by {c}"
     elif m := RE_HAS_DIGIT.fullmatch(cond):
         if len(m.group("d")) != 1:
-            return ToolResult(status="error", detail=f"cannot count: '{m.group('d')}' is not a single digit 0-9")
+            return ToolResult(status="error", error_kind="unsupported_calculation", detail=f"cannot count: '{m.group('d')}' is not a single digit 0-9")
         d = m.group("d")
-        count = sum(1 for n in range(first, hi + 1) if d in str(n))
+        def _meets(n: int) -> bool:
+            return d in str(n)
+        count = sum(1 for n in range(first, hi + 1) if _meets(n))
         rule = f"the digit {d} appears at least once in the decimal representation (each integer counts once)"
     else:
         shown = cond or "(no condition)"
-        return ToolResult(status="error", detail=f"cannot count: unsupported condition '{shown}'; {_COUNT_HELP}")
+        # A symbol inside the condition ("divisible by 3!", "by 2^3") is arithmetic the counter cannot read:
+        # strict, like any malformed expression. A well-formed condition it does not handle ("and are odd")
+        # is unsupported language: the model may answer, labelled as not calculator-verified.
+        kind = "malformed_expression" if RE_COND_SYMBOL.search(cond) else "unsupported_calculation"
+        return ToolResult(status="error", error_kind=kind, detail=f"cannot count: unsupported condition '{shown}'; {_COUNT_HELP}")
     note = "; digits in the question written in another script were read as 0-9" if normalised else ""
+    if not inclusive:
+        # "from 1 to 50" does not say whether 1 and 50 count. That only matters if an endpoint itself
+        # meets the condition; otherwise both readings give the same count, which is then reported.
+        hits = [e for e in sorted({first, hi}) if e >= first and _meets(e)]
+        if hits:
+            return ToolResult(status="error", error_kind="ambiguous", detail=(
+                f"the range does not say whether its endpoints count, and {' and '.join(f'{e:,}' for e in hits)} "
+                f"{'meets' if len(hits) == 1 else 'meet'} the condition: inclusive and exclusive counts differ"),
+                clarification=f"Should the endpoints {lo:,} and {hi:,} be included in the count?")
+        note += "; the range does not say 'inclusive', but neither endpoint meets the condition, so the count is the same either way"
     return ToolResult(status="ok", output=f"count = {count:,} ({interval}; counted if {rule}{note})")
 
 
 # ---- public handler ------------------------------------------------------------------
 
-def calculate(query: str, passages: list[Passage]) -> ToolResult:
+# A rate written in the question itself ("$25 per month", "5% per year", "compounded annually"): such a
+# question never needs a rate from evidence, so it is not sent to rate_times_count.
+RE_OWN_RATE = re.compile(rf"(?:\$\s?(?:{_AMOUNT})|(?:{_AMOUNT})\s?(?:%|percent))\s*(?:per|a|an|each|every|/)\s*(?:{_UNITS})\b"
+                         rf"|\bcompound(?:ed|ing)?\b|(?:{_AMOUNT})\s?(?:%|percent)\s+(?:annual|yearly|monthly)"
+                         rf"|(?:{_AMOUNT})\s?(?:%|percent)\s+(?:[a-z]+\s+){{1,2}}(?:per|a|an|each|every)\s+(?:{_UNITS})\b", re.I)
+
+
+# ---- opt-in word operators (plan args word_operators=True: NR_COMPLETION_POLICY=deterministic only) -------------
+#
+# The WHOLE question must be one cue plus one spoken arithmetic expression, e.g. "What is 125 times 8?",
+# "Calculate 15% of 80", "What is 12 squared?". Anything else (extra words, units, a second clause) is not read
+# here, so the default calculator behaviour is unchanged and nothing is guessed from a fragment.
+_W_NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+RE_WORD_QUESTION = re.compile(r"^\s*(?:what\s+is|what's|whats|how\s+much\s+is|calculate|compute|evaluate|work\s+out)\s+"
+                              r"(?P<body>.+?)\s*[?.!]?\s*$", re.I)
+WORD_OPERATORS = (("multiplied by", "*"), ("times", "*"), ("divided by", "/"), ("plus", "+"), ("minus", "-"))
+RE_PERCENT_OF = re.compile(rf"^(?P<p>{_W_NUM})\s*(?:%|percent)\s+of\s+(?P<n>{_W_NUM})$", re.I)
+RE_POWER_WORD = re.compile(rf"^(?P<n>{_W_NUM})\s+(?P<w>squared|cubed)$", re.I)
+
+
+def word_expression(query: str) -> ToolResult | None:
+    """A whole question that is one spoken arithmetic expression, evaluated exactly; None otherwise."""
+    m = RE_WORD_QUESTION.match(query)
+    if not m:
+        return None
+    body = re.sub(r"\s+", " ", m.group("body").strip())
+    if (pm := RE_PERCENT_OF.match(body)):
+        p_, n_ = pm.group("p"), pm.group("n")
+        value = evaluate(f"{p_} * {n_} / 100")
+        text, exact = fmt_number(value)
+        return ToolResult(status="ok", output=f"{p_}% of {n_} {'=' if exact else '≈'} {text}")
+    if (wm := RE_POWER_WORD.match(body)):
+        n_ = wm.group("n")
+        k = 2 if wm.group("w").lower() == "squared" else 3
+        return arithmetic(" * ".join([n_] * k))
+    expr, used = body, False
+    for word, op in WORD_OPERATORS:
+        expr, n = re.subn(rf"(?<=[\d)\s]){word}(?=[\s(\d])", f" {op} ", expr, flags=re.I)
+        used = used or n > 0
+    if not used or not re.fullmatch(r"[\d.,+\-*/()\s]+", expr):
+        return None  # no spoken operator, or words the grammar cannot read: not handled here
+    return arithmetic(re.sub(r"\s+", " ", expr).strip())
+
+
+def calculate(query: str, passages: list[Passage], word_operators: bool = False) -> ToolResult:
+    """Order: range counting, one explicit expression, a money word problem stated in the question, then a
+    rate x count whose rate must come from evidence. Errors carry an error_kind (see ToolResult).
+    word_operators=True (deterministic completion only) first reads a whole question that is one spoken
+    expression ("What is 125 times 8?"); the default is unchanged."""
+    from neuroroute.tools.word_problems import word_problem
+
+    if word_operators and (spoken := word_expression(query)) is not None:
+        return spoken
     counted = range_count(query)  # question text only; passages are not used
     if counted is not None:
         return counted
     try:
         expr = find_expression(query)
     except CalcError as e:
-        return ToolResult(status="error", detail=str(e))
+        several = str(e).startswith("more than one expression")
+        return ToolResult(status="error", detail=str(e),
+                          error_kind="unsupported_calculation" if several else "malformed_expression")
     if expr is not None:
         return arithmetic(expr)
+    solved = word_problem(query)
+    if solved is not None:
+        return solved
+    if RE_OWN_RATE.search(query):
+        return ToolResult(status="error", error_kind="unsupported_calculation", detail=(
+            "unsupported calculation: the question states its own rate, but this kind of calculation (for "
+            "example growth or interest) is not computed by the calculator; the calculator did not compute a result"))
     result = rate_times_count(query, passages)
     if result is not None:
         return result

@@ -1,0 +1,641 @@
+{
+ "collection": "units",
+ "description": "Common length, mass, volume, time, area, speed and temperature units with conversion factors to SI. Factors NIST prints in boldface are exact; the others are rounded to 7 significant digits, so conversions that use them are reported as approximate.",
+ "source": {
+  "name": "NIST Special Publication 811 (Guide for the Use of the International System of Units), Appendix B.8, B.9 and footnotes; SI prefixes from the SI Brochure (BIPM)",
+  "urls": [
+   "https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8",
+   "https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b9",
+   "https://www.nist.gov/pml/special-publication-811/nist-guide-si-footnotes",
+   "https://www.bipm.org/en/publications/si-brochure"
+  ],
+  "retrieved": "2026-12-06",
+  "reuse": "NIST publications are works of the U.S. Government and not subject to copyright in the United States."
+ },
+ "units": [
+  {
+   "id": "meter",
+   "dimension": "length",
+   "names": [
+    "meter",
+    "meters",
+    "metre",
+    "metres"
+   ],
+   "symbols": [
+    "m"
+   ],
+   "display": "meter",
+   "to_base": "1",
+   "base": "meter",
+   "exact": true,
+   "source": "SI base unit"
+  },
+  {
+   "id": "kilometer",
+   "dimension": "length",
+   "names": [
+    "kilometer",
+    "kilometers",
+    "kilometre",
+    "kilometres"
+   ],
+   "symbols": [
+    "km"
+   ],
+   "display": "kilometer",
+   "to_base": "1000",
+   "base": "meter",
+   "exact": true,
+   "source": "SI prefix, exact by definition (https://www.bipm.org/en/publications/si-brochure)"
+  },
+  {
+   "id": "centimeter",
+   "dimension": "length",
+   "names": [
+    "centimeter",
+    "centimeters",
+    "centimetre",
+    "centimetres"
+   ],
+   "symbols": [
+    "cm"
+   ],
+   "display": "centimeter",
+   "to_base": "0.01",
+   "base": "meter",
+   "exact": true,
+   "source": "SI prefix, exact by definition (https://www.bipm.org/en/publications/si-brochure)"
+  },
+  {
+   "id": "millimeter",
+   "dimension": "length",
+   "names": [
+    "millimeter",
+    "millimeters",
+    "millimetre",
+    "millimetres"
+   ],
+   "symbols": [
+    "mm"
+   ],
+   "display": "millimeter",
+   "to_base": "0.001",
+   "base": "meter",
+   "exact": true,
+   "source": "SI prefix, exact by definition (https://www.bipm.org/en/publications/si-brochure)"
+  },
+  {
+   "id": "nautical_mile",
+   "dimension": "length",
+   "names": [
+    "nautical mile",
+    "nautical miles"
+   ],
+   "symbols": [
+    "nmi"
+   ],
+   "display": "nautical mile",
+   "to_base": "1852",
+   "base": "meter",
+   "exact": true,
+   "source": "NIST SP 811 footnotes (https://www.nist.gov/pml/special-publication-811/nist-guide-si-footnotes)"
+  },
+  {
+   "id": "kilogram",
+   "dimension": "mass",
+   "names": [
+    "kilogram",
+    "kilograms",
+    "kilo",
+    "kilos"
+   ],
+   "symbols": [
+    "kg"
+   ],
+   "display": "kilogram",
+   "to_base": "1",
+   "base": "kilogram",
+   "exact": true,
+   "source": "SI base unit"
+  },
+  {
+   "id": "gram",
+   "dimension": "mass",
+   "names": [
+    "gram",
+    "grams"
+   ],
+   "symbols": [
+    "g"
+   ],
+   "display": "gram",
+   "to_base": "0.001",
+   "base": "kilogram",
+   "exact": true,
+   "source": "SI prefix, exact by definition (https://www.bipm.org/en/publications/si-brochure)"
+  },
+  {
+   "id": "milligram",
+   "dimension": "mass",
+   "names": [
+    "milligram",
+    "milligrams"
+   ],
+   "symbols": [
+    "mg"
+   ],
+   "display": "milligram",
+   "to_base": "0.000001",
+   "base": "kilogram",
+   "exact": true,
+   "source": "SI prefix, exact by definition (https://www.bipm.org/en/publications/si-brochure)"
+  },
+  {
+   "id": "pound",
+   "dimension": "mass",
+   "names": [
+    "pound",
+    "pounds"
+   ],
+   "symbols": [
+    "lb",
+    "lbs"
+   ],
+   "display": "pound",
+   "to_base": "4.5359237E-01",
+   "base": "kilogram",
+   "exact": true,
+   "source": "NIST SP 811 footnote 22, exact (https://www.nist.gov/pml/special-publication-811/nist-guide-si-footnotes)"
+  },
+  {
+   "id": "cubic_meter",
+   "dimension": "volume",
+   "names": [
+    "cubic meter",
+    "cubic meters",
+    "cubic metre",
+    "cubic metres"
+   ],
+   "symbols": [
+    "m3",
+    "m³"
+   ],
+   "display": "cubic meter",
+   "to_base": "1",
+   "base": "cubic_meter",
+   "exact": true,
+   "source": "SI derived unit"
+  },
+  {
+   "id": "milliliter",
+   "dimension": "volume",
+   "names": [
+    "milliliter",
+    "milliliters",
+    "millilitre",
+    "millilitres"
+   ],
+   "symbols": [
+    "mL",
+    "ml"
+   ],
+   "display": "milliliter",
+   "to_base": "0.000001",
+   "base": "cubic_meter",
+   "exact": true,
+   "source": "SI prefix, exact by definition (https://www.bipm.org/en/publications/si-brochure); liter = 0.001 m³"
+  },
+  {
+   "id": "second",
+   "dimension": "time",
+   "names": [
+    "second",
+    "seconds"
+   ],
+   "symbols": [
+    "s",
+    "sec"
+   ],
+   "display": "second",
+   "to_base": "1",
+   "base": "second",
+   "exact": true,
+   "source": "SI base unit"
+  },
+  {
+   "id": "square_meter",
+   "dimension": "area",
+   "names": [
+    "square meter",
+    "square meters",
+    "square metre",
+    "square metres"
+   ],
+   "symbols": [
+    "m2",
+    "m²"
+   ],
+   "display": "square meter",
+   "to_base": "1",
+   "base": "square_meter",
+   "exact": true,
+   "source": "SI derived unit"
+  },
+  {
+   "id": "meter_per_second",
+   "dimension": "speed",
+   "names": [
+    "meter per second",
+    "meters per second",
+    "metre per second",
+    "metres per second"
+   ],
+   "symbols": [
+    "m/s"
+   ],
+   "display": "meter per second",
+   "to_base": "1",
+   "base": "meter_per_second",
+   "exact": true,
+   "source": "SI derived unit"
+  },
+  {
+   "id": "kilometer_per_hour",
+   "dimension": "speed",
+   "names": [
+    "kilometer per hour",
+    "kilometers per hour",
+    "kilometre per hour",
+    "kilometres per hour"
+   ],
+   "symbols": [
+    "km/h",
+    "kph"
+   ],
+   "display": "kilometer per hour",
+   "to_base": "1000/3600",
+   "base": "meter_per_second",
+   "exact": true,
+   "source": "SI prefix, exact by definition (https://www.bipm.org/en/publications/si-brochure); hour = 3600 s"
+  },
+  {
+   "id": "us_cup",
+   "dimension": "volume",
+   "names": [
+    "cup",
+    "cups"
+   ],
+   "symbols": [],
+   "display": "U.S. cup",
+   "to_base": "2.365882E-04",
+   "base": "cubic_meter",
+   "exact": false,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), rounded to 7 significant digits",
+   "assumption_if_bare": "cup read as the U.S. cup"
+  },
+  {
+   "id": "day",
+   "dimension": "time",
+   "names": [
+    "day",
+    "days"
+   ],
+   "symbols": [],
+   "display": "day",
+   "to_base": "8.64E+04",
+   "base": "second",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "foot",
+   "dimension": "length",
+   "names": [
+    "foot",
+    "feet"
+   ],
+   "symbols": [
+    "ft"
+   ],
+   "display": "foot",
+   "to_base": "3.048E-01",
+   "base": "meter",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "us_gallon",
+   "dimension": "volume",
+   "names": [
+    "gallon",
+    "gallons",
+    "us gallon",
+    "us gallons",
+    "u.s. gallon",
+    "u.s. gallons"
+   ],
+   "symbols": [
+    "gal"
+   ],
+   "display": "U.S. gallon",
+   "to_base": "3.785412E-03",
+   "base": "cubic_meter",
+   "exact": false,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), rounded to 7 significant digits",
+   "assumption_if_bare": "gallon read as the U.S. gallon"
+  },
+  {
+   "id": "hectare",
+   "dimension": "area",
+   "names": [
+    "hectare",
+    "hectares"
+   ],
+   "symbols": [
+    "ha"
+   ],
+   "display": "hectare",
+   "to_base": "1.0E+04",
+   "base": "square_meter",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "hour",
+   "dimension": "time",
+   "names": [
+    "hour",
+    "hours"
+   ],
+   "symbols": [
+    "h",
+    "hr",
+    "hrs"
+   ],
+   "display": "hour",
+   "to_base": "3.6E+03",
+   "base": "second",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "inch",
+   "dimension": "length",
+   "names": [
+    "inch",
+    "inches"
+   ],
+   "symbols": [
+    "in"
+   ],
+   "display": "inch",
+   "to_base": "2.54E-02",
+   "base": "meter",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "liter",
+   "dimension": "volume",
+   "names": [
+    "liter",
+    "liters",
+    "litre",
+    "litres"
+   ],
+   "symbols": [
+    "L",
+    "l"
+   ],
+   "display": "liter",
+   "to_base": "1.0E-03",
+   "base": "cubic_meter",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "mile",
+   "dimension": "length",
+   "names": [
+    "mile",
+    "miles"
+   ],
+   "symbols": [
+    "mi"
+   ],
+   "display": "mile",
+   "to_base": "1.609344E+03",
+   "base": "meter",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "mile_per_hour",
+   "dimension": "speed",
+   "names": [
+    "mile per hour",
+    "miles per hour"
+   ],
+   "symbols": [
+    "mph",
+    "mi/h"
+   ],
+   "display": "mile per hour",
+   "to_base": "1397/3125",
+   "base": "meter_per_second",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "minute",
+   "dimension": "time",
+   "names": [
+    "minute",
+    "minutes"
+   ],
+   "symbols": [
+    "min"
+   ],
+   "display": "minute",
+   "to_base": "6.0E+01",
+   "base": "second",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "ounce",
+   "dimension": "mass",
+   "names": [
+    "ounce",
+    "ounces"
+   ],
+   "symbols": [
+    "oz"
+   ],
+   "display": "ounce",
+   "to_base": "2.834952E-02",
+   "base": "kilogram",
+   "exact": false,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), rounded to 7 significant digits"
+  },
+  {
+   "id": "us_fluid_ounce",
+   "dimension": "volume",
+   "names": [
+    "fluid ounce",
+    "fluid ounces"
+   ],
+   "symbols": [
+    "fl oz"
+   ],
+   "display": "U.S. fluid ounce",
+   "to_base": "2.957353E-05",
+   "base": "cubic_meter",
+   "exact": false,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), rounded to 7 significant digits",
+   "assumption_if_bare": "fluid ounce read as the U.S. fluid ounce"
+  },
+  {
+   "id": "us_pint",
+   "dimension": "volume",
+   "names": [
+    "pint",
+    "pints"
+   ],
+   "symbols": [
+    "pt"
+   ],
+   "display": "U.S. liquid pint",
+   "to_base": "4.731765E-04",
+   "base": "cubic_meter",
+   "exact": false,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), rounded to 7 significant digits",
+   "assumption_if_bare": "pint read as the U.S. liquid pint"
+  },
+  {
+   "id": "us_quart",
+   "dimension": "volume",
+   "names": [
+    "quart",
+    "quarts"
+   ],
+   "symbols": [
+    "qt"
+   ],
+   "display": "U.S. liquid quart",
+   "to_base": "9.463529E-04",
+   "base": "cubic_meter",
+   "exact": false,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), rounded to 7 significant digits",
+   "assumption_if_bare": "quart read as the U.S. liquid quart"
+  },
+  {
+   "id": "tonne",
+   "dimension": "mass",
+   "names": [
+    "tonne",
+    "tonnes",
+    "metric ton",
+    "metric tons"
+   ],
+   "symbols": [
+    "t"
+   ],
+   "display": "tonne",
+   "to_base": "1.0E+03",
+   "base": "kilogram",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "short_ton",
+   "dimension": "mass",
+   "names": [
+    "short ton",
+    "short tons"
+   ],
+   "symbols": [],
+   "display": "short ton",
+   "to_base": "9.071847E+02",
+   "base": "kilogram",
+   "exact": false,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), rounded to 7 significant digits"
+  },
+  {
+   "id": "yard",
+   "dimension": "length",
+   "names": [
+    "yard",
+    "yards"
+   ],
+   "symbols": [
+    "yd"
+   ],
+   "display": "yard",
+   "to_base": "9.144E-01",
+   "base": "meter",
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8), exact (boldface)"
+  },
+  {
+   "id": "celsius",
+   "dimension": "temperature",
+   "names": [
+    "degree celsius",
+    "degrees celsius",
+    "celsius",
+    "centigrade"
+   ],
+   "symbols": [
+    "°C",
+    "ºC",
+    "C"
+   ],
+   "display": "degree Celsius",
+   "affine": {
+    "to_kelvin_offset": "273.15",
+    "scale": "1"
+   },
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.9: T/K = t/°C + 273.15 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b9)"
+  },
+  {
+   "id": "fahrenheit",
+   "dimension": "temperature",
+   "names": [
+    "degree fahrenheit",
+    "degrees fahrenheit",
+    "fahrenheit"
+   ],
+   "symbols": [
+    "°F",
+    "ºF",
+    "F"
+   ],
+   "display": "degree Fahrenheit",
+   "affine": {
+    "to_celsius": "(t - 32) / 1.8"
+   },
+   "exact": true,
+   "source": "NIST SP 811 Appendix B.9: t/°C = (t/°F − 32)/1.8 (https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b9)"
+  },
+  {
+   "id": "kelvin",
+   "dimension": "temperature",
+   "names": [
+    "kelvin",
+    "kelvins"
+   ],
+   "symbols": [
+    "K"
+   ],
+   "display": "kelvin",
+   "affine": {
+    "base": true
+   },
+   "exact": true,
+   "source": "SI base unit"
+  }
+ ]
+}

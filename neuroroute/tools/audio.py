@@ -31,7 +31,7 @@ import sys
 import wave
 from array import array
 
-from neuroroute.schemas import ToolResult
+from neuroroute.schemas import MediaMeasurement, ToolResult
 
 TOOL_NAME = "audio_half_levels"
 MAX_AUDIO_BYTES = 2_000_000        # decoded WAV size
@@ -47,6 +47,11 @@ class AudioError(ValueError):
 
 def _read(wav_bytes: bytes) -> array:
     """Mono 16-bit PCM samples as a signed array. Raises AudioError."""
+    return _read_with_rate(wav_bytes)[0]
+
+
+def _read_with_rate(wav_bytes: bytes) -> tuple[array, int]:
+    """(_read's samples, the declared sample rate). Raises AudioError."""
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as w:
             if w.getcomptype() != "NONE":
@@ -57,6 +62,7 @@ def _read(wav_bytes: bytes) -> array:
                 raise AudioError(f"unsupported audio: only 16-bit samples are accepted "
                                  f"(got {8 * w.getsampwidth()}-bit)")
             n = w.getnframes()
+            rate = w.getframerate()
             if n > MAX_FRAMES:
                 raise AudioError(f"audio is too long: {n:,} frames (limit {MAX_FRAMES:,})")
             data = w.readframes(n)
@@ -73,7 +79,7 @@ def _read(wav_bytes: bytes) -> array:
     samples.frombytes(data)
     if sys.byteorder == "big":
         samples.byteswap()  # WAV samples are little-endian
-    return samples
+    return samples, rate
 
 
 def decode_wav(data: str) -> bytes:
@@ -101,35 +107,78 @@ def decode_wav(data: str) -> bytes:
     return raw
 
 
+def _energy(samples) -> int:
+    """Exact integer sum of squared samples."""
+    return sum(x * x for x in samples)
+
+
 def half_energies(wav_bytes: bytes) -> tuple[int, int, int, bool]:
     """(frames per half, first-half sum of squares, second-half sum of squares, middle omitted)."""
     s = _read(wav_bytes)
     n = len(s)
     half = n // 2
-    first = sum(x * x for x in s[:half])
-    second = sum(x * x for x in s[n - half:])
-    return half, first, second, n % 2 == 1
+    return half, _energy(s[:half]), _energy(s[n - half:]), n % 2 == 1
+
+
+def result_of(first_energy: int, second_energy: int) -> str:
+    """The module rule's verdict for two exact half energies."""
+    if first_energy == second_energy:
+        return "silent" if first_energy == 0 else "equal"
+    return "first" if first_energy > second_energy else "second"
+
+
+def recount_half_energies(wav_bytes: bytes) -> tuple[int, int, int, int]:
+    """INDEPENDENT recount of (sample rate, frames, first-half energy, second-half energy): the RIFF chunks
+    are walked with struct (not the wave module), the 'fmt ' chunk is checked for mono 16-bit PCM and the
+    'data' samples are read as a numpy int64 vector and squared there. Used by neuroroute.deterministic to validate a measurement before
+    any answer is released without a model. Raises AudioError on anything it cannot read."""
+    import struct
+    if len(wav_bytes) < 12 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+        raise AudioError("recheck: not a RIFF/WAVE file")
+    pos, fmt, data = 12, None, None
+    while pos + 8 <= len(wav_bytes):
+        cid, size = wav_bytes[pos:pos + 4], struct.unpack_from("<I", wav_bytes, pos + 4)[0]
+        body = wav_bytes[pos + 8:pos + 8 + size]
+        if cid == b"fmt " and fmt is None:
+            fmt = body
+        elif cid == b"data" and data is None:
+            data = body
+        pos += 8 + size + (size & 1)  # chunks are word-aligned
+    if fmt is None or data is None or len(fmt) < 16:
+        raise AudioError("recheck: missing fmt or data chunk")
+    tag, channels, rate, _, _, bits = struct.unpack_from("<HHIIHH", fmt)
+    if tag == 0xFFFE and len(fmt) >= 26:   # WAVE_FORMAT_EXTENSIBLE: the sub-format's first two bytes
+        tag = struct.unpack_from("<H", fmt, 24)[0]
+    if tag != 1 or channels != 1 or bits != 16:
+        raise AudioError("recheck: not mono 16-bit PCM")
+    import numpy as np
+    values = np.frombuffer(data[:len(data) - len(data) % 2], dtype="<i2").astype(np.int64)  # |sum| < 2**49
+    n, half = len(values), len(values) // 2
+    first = int(np.dot(values[:half], values[:half]))
+    second = int(np.dot(values[n - half:], values[n - half:]))
+    return rate, n, first, second
 
 
 def compare_half_levels(wav_bytes: bytes) -> ToolResult:
     """Measure which half of the recording has higher RMS amplitude (see module rule)."""
     try:
-        half, e1, e2, middle = half_energies(wav_bytes)
+        samples, rate = _read_with_rate(wav_bytes)
     except AudioError as e:
         return ToolResult(status="error", detail=str(e))
+    n = len(samples)
+    half, middle = n // 2, n % 2 == 1
+    e1, e2 = _energy(samples[:half]), _energy(samples[n - half:])
     rms1, rms2 = math.sqrt(e1 / half), math.sqrt(e2 / half)
-    if e1 == e2 == 0:
-        result, summary = "silent", "both halves are silent"
-    elif e1 == e2:
-        result, summary = "equal", "both halves have the same energy"
-    elif e1 > e2:
-        result, summary = "first", "the first half is louder"
-    else:
-        result, summary = "second", "the second half is louder"
+    result = result_of(e1, e2)
+    summary = {"silent": "both halves are silent", "equal": "both halves have the same energy",
+               "first": "the first half is louder", "second": "the second half is louder"}[result]
     return ToolResult(status="ok", output=(
         f"frames per half: {half} (middle frame omitted: {'yes' if middle else 'no'}); "
         f"first-half RMS: {rms1:.2f}; second-half RMS: {rms2:.2f} (16-bit sample units); "
-        f"result: {result} ({summary}). {ANSWER_CONVENTION}"))
+        f"result: {result} ({summary}). {ANSWER_CONVENTION}"),
+        measurement=MediaMeasurement(kind="audio_half_rms", result=result, sample_rate=rate, frames=len(samples),
+                                     frames_per_half=half, middle_omitted=middle, first_energy=e1, second_energy=e2,
+                                     first_rms=round(rms1, 2), second_rms=round(rms2, 2)))
 
 
 def missing_audio(query: str, passages) -> ToolResult:
@@ -143,4 +192,5 @@ def audio_handler(wav_bytes: bytes):
     """Request-local tool handler bound to this request's validated WAV bytes."""
     def handle(query: str, passages) -> ToolResult:
         return compare_half_levels(wav_bytes)
+    handle.recheck = lambda: recount_half_energies(wav_bytes)  # independent recount; nothing is stored
     return handle

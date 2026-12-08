@@ -98,10 +98,14 @@ def test_central_acceptance_then_single_room_without_carryover(client):
 def test_missing_room_type_keeps_evidence_skips_model(client):
     prov = use(RecordingProvider())
     t = ask(client, AMBIGUOUS_Q)
-    assert steps(t) == [("retrieval", "ok"), ("tool", "failed"), ("model", "skipped")]
-    assert t["status"] == "failed" and t["answer"] == ""
+    # The evidence lists several room types and the question names none: a clarification, never a guess.
+    assert steps(t) == [("retrieval", "ok"), ("tool", "not_applicable"), ("model", "skipped")]
+    assert (t["status"], t["stop_code"], t["answer"]) == ("needs_clarification", "needs_clarification", "")
     assert t["steps"][0]["source"] == "housing.md#dorm-fees" and "$1,450" in t["steps"][0]["output"]
-    assert "specify the type" in t["steps"][1]["error"]
+    assert "specify the type" in t["steps"][1]["output"]
+    c = t["clarification"]
+    assert c["code"] == "ambiguous_calculation" and c["question"].startswith("The sources list ")
+    assert "Which type do you mean?" in c["question"]
     assert prov.calls == []
 
 
@@ -147,9 +151,9 @@ def test_invalid_body_422_no_calls(client, body):
 @pytest.fixture
 def no_key(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "")  # .env cannot fill an already-set variable
-    api._live_gateway.cache_clear()
+    api._live_provider.cache_clear()
     yield
-    api._live_gateway.cache_clear()
+    api._live_provider.cache_clear()
 
 
 def test_missing_key_health_ok_ask_503(client, no_key):

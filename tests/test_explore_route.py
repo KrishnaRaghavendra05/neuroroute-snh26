@@ -1,4 +1,4 @@
-"""Offline "Explore a route" demo: the helper and the Streamlit page.
+"""Offline "Explore a route": the original demo helper (dashboard/demo.py) and the scenario page.
 
 All model replies are FIXTURE data (neuroroute.fixtures.OfflineFixtureProvider);
 estimation, routing, retrieval, the calculator, confidence check and escalation
@@ -10,6 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "dashboard"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import demo  # noqa: E402  (the same module object the page imports)
 
 from neuroroute.fixtures import OfflineFixtureProvider  # noqa: E402
@@ -80,107 +81,118 @@ def test_canned_replies_are_off_by_default_so_the_benchmark_is_unchanged():
     assert p.canned == {}
 
 
-# ---- page (AppTest) ------------------------------------------------------------------------------
+# ---- page (AppTest): twelve offline scenarios on the pathway renderer -----------------------------------
 
 AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
+import scenarios  # noqa: E402  (the same module object the page imports)
+from strip_helpers import components, html_text, metric_strip  # noqa: E402
+
+KEYS = list(scenarios.SCENARIOS)
 
 
 @pytest.fixture
 def counted(monkeypatch):
-    """Count demo runs and scripted provider calls (both FIXTURE)."""
-    counts = {"runs": 0, "model_calls": 0}
-    real_run, real_make = demo.run_demo, demo.make_provider
+    """Count scenario pipeline runs (FIXTURE) and fail on any network use."""
+    import httpx
+    import streamlit as st
+    st.cache_data.clear()
+    counts = {"runs": 0}
+    real = scenarios.run
 
-    def run(query):
+    def run(sc):
         counts["runs"] += 1
-        return real_run(query)
+        return real(sc)
+    monkeypatch.setattr(scenarios, "run", run)
 
-    def make():
-        p = real_make()
-        original = p.complete
-
-        def complete(*a, **k):
-            counts["model_calls"] += 1
-            return original(*a, **k)
-        p.complete = complete
-        return p
-    monkeypatch.setattr(demo, "run_demo", run)
-    monkeypatch.setattr(demo, "make_provider", make)
+    def no_network(*a, **k):
+        raise AssertionError("the Explore page must not use the network")
+    monkeypatch.setattr(httpx.Client, "send", no_network)
+    monkeypatch.setattr(httpx.AsyncClient, "send", no_network)
+    for k in ("GROQ_API_KEY", "NEUROROUTE_API_URL"):
+        monkeypatch.delenv(k, raising=False)
     return counts
 
 
 def page():
-    return AppTest.from_file(PAGE, default_timeout=30).run()
-
-
-def run_example(at, key):
-    at.selectbox(key="example").select(EX[key].label).run()
-    at.button[0].click().run()
+    at = AppTest.from_file(PAGE, default_timeout=60).run()
     assert not at.exception
     return at
 
 
-def text(at):
-    return " ".join(m.value for m in at.markdown) + " " + " ".join(s.value for s in at.success)
+def pick(at, key):
+    at.pills(key="scenario").set_value(key).run()
+    assert not at.exception
+    return at
 
 
-def test_opening_and_selecting_make_no_calls(counted):
+def graph(at):
+    return next(c["data"]["graph"] for c in components(at) if c["data"]["view"] == "pathway")
+
+
+def test_page_opens_on_the_first_scenario_with_an_honest_label(counted):
     at = page()
-    assert not at.exception and "Offline fixture" in at.warning[0].value
-    assert "Press **Run example**" in at.info[0].value
-    for e in demo.EXAMPLES:
-        at.selectbox(key="example").select(e.label).run()
-    assert counted == {"runs": 0, "model_calls": 0}
-
-
-def test_one_click_runs_once_and_reruns_do_not_repeat(counted):
-    at = run_example(page(), "escalation")
-    assert counted == {"runs": 1, "model_calls": 2}  # small draft + medium regeneration
-    at.run()  # plain rerun (e.g. any widget interaction)
-    at.selectbox(key="example").select(EX["escalation"].label).run()
-    assert counted == {"runs": 1, "model_calls": 2}
-
-
-def test_changing_selection_hides_the_old_result(counted):
-    at = run_example(page(), "escalation")
-    assert "The answer is 110873." in at.success[0].value
-    at.selectbox(key="example").select(EX["simple"].label).run()
-    assert not at.success and "Press **Run example**" in at.info[0].value  # never relabelled
+    t = html_text(at)
+    assert "Offline fixture replay" in t and "scripted fixture data" in t
+    g = graph(at)
+    assert g["provenance"] == "offline_fixture" and g["provenance_label"] == "Offline fixture replay"
+    assert [c["data"]["view"] for c in components(at)] == ["pathway", "evidence"]
+    assert metric_strip(at)["Model calls (used / allowed)"].startswith("1 /")
     assert counted["runs"] == 1
 
 
-def test_page_simple_example():
-    at = run_example(page(), "simple")
-    assert at.success[0].value == "**Released answer:** Leonardo da Vinci painted the Mona Lisa."
-    assert ("Model calls (used / allowed)", "1 / 2") in [(m.label, m.value) for m in at.metric]
+def test_scenario_picker_lists_all_twelve_in_order(counted):
+    at = page()
+    p = at.pills(key="scenario")
+    assert list(p.options) == [f"{i + 1}. {scenarios.SCENARIOS[k].title}" for i, k in enumerate(KEYS)]
+    assert len(KEYS) == 12
 
 
-def test_page_campus_example_shows_citation_and_calculation():
-    at = run_example(page(), "campus")
-    table = at.table[0].value
-    assert list(table["step"]) == ["Retrieve handbook passage", "Run tool", "Model answer"]
-    assert table["detail"].iloc[0] == "source housing.md#dorm-fees"
-    assert table["detail"].iloc[1].startswith("$1,450 × 3 = $4,350")
-    assert table["detail"].iloc[2].startswith("released answer:") and "housing.md#dorm-fees" in table["detail"].iloc[2]
-    t = text(at)
-    assert "matches the calculator result 4350" in t and "cites the retrieved source housing.md#dorm-fees" in t
+@pytest.mark.parametrize("key", KEYS)
+def test_every_scenario_renders_its_expected_pathway(counted, key):
+    at = pick(page(), key)
+    g = graph(at)
+    executed = [n["type"] for n in g["nodes"] if n["seq"]]
+    want = list(scenarios.SCENARIOS[key].expect)
+    it = iter(executed)
+    assert all(any(x == w for x in it) for w in want), (key, executed)  # expected types appear, in order
+    assert scenarios.SCENARIOS[key].question in html_text(at)
 
 
-def test_page_escalation_shows_rejected_draft_reason_next_tier_and_release():
-    at = run_example(page(), "escalation")
-    table = at.table[0].value
-    assert list(table["tier or tool"]) == ["calculator", "small", "medium"]
-    assert list(table["detail"])[1:] == ["rejected draft: The answer is 110874.", "released answer: The answer is 110873."]
-    t = text(at)
-    assert "**rejected, escalate**" in t and "**accepted**" in t
-    assert "arithmetic mismatch: draft concludes 110874 but the calculator gave 110873" in t
-    assert "*Why this call happened:* attempt 0 (small" in t
-    metrics = dict((m.label, m.value) for m in at.metric)
-    assert metrics["Model calls (used / allowed)"] == "2 / 2" and metrics["Escalations"] == "1"
-    assert metrics["Estimated cost (fixture)"].startswith("$")
+def test_results_are_cached_so_reruns_and_revisits_run_nothing(counted):
+    at = pick(page(), "escalation")
+    n = counted["runs"]
+    at.run()
+    pick(at, "direct")
+    pick(at, "escalation")
+    assert n == 2 and counted["runs"] == n  # "direct" ran on page open; every revisit is served from the cache
+
+
+def test_switching_scenario_replaces_the_old_result(counted):
+    at = pick(page(), "escalation")
+    assert "110873" in html_text(at)
+    at = pick(at, "clarification")
+    assert "110873" not in html_text(at)
+    assert graph(at)["terminal"]["type"] == "clarification"
+    assert len(components(at)) == 2
+
+
+def test_fixture_metrics_are_labelled_as_local_only(counted):
+    at = page()
+    from strip_helpers import metric_notes
+    assert "local execution only" in metric_notes(at)["Total time"]
+    assert metric_notes(at)["Estimated cost"] == "fixture data"
+
+
+def test_scenarios_use_production_tools_and_no_eval_data():
+    from neuroroute import api
+    assert scenarios.TOOLS is api.TOOLS
+    for f in ("scenarios.py", "pages/1_Explore_a_route.py", "pathway_graph.py", "pathway_view.py"):
+        src = (ROOT / "dashboard" / f).read_text(encoding="utf-8")
+        for forbidden in ("data/eval", "heldout", "questions.jsonl", "score_eval", "private_raw"):
+            assert forbidden not in src, (f, forbidden)
 
 
 def test_main_benchmark_page_still_opens(tmp_path, monkeypatch):
     monkeypatch.setenv("NEUROROUTE_RUNS_DIR", str(tmp_path))
-    at = AppTest.from_file(str(ROOT / "dashboard" / "app.py"), default_timeout=30).run()
+    at = AppTest.from_file(str(ROOT / "dashboard" / "pages" / "Benchmark_runs.py"), default_timeout=30).run()
     assert not at.exception and "No saved benchmark runs" in at.warning[0].value

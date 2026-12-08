@@ -1,0 +1,29 @@
+# Dashboard look and navigation. Read when Streamlit is started from the repo root, as documented:
+#     python -m streamlit run dashboard/app.py
+# Started from another folder, the pages still work; they fall back to Streamlit's default look and sidebar.
+
+[theme]
+base = "dark"
+primaryColor = "#FF408C"
+backgroundColor = "#19191B"
+secondaryBackgroundColor = "#232327"
+textColor = "#F4EFEA"
+linkColor = "#FF7AAE"
+borderColor = "#3A3A41"
+codeBackgroundColor = "#141416"
+dataframeHeaderBackgroundColor = "#202024"
+baseRadius = "small"
+showWidgetBorder = true
+
+[client]
+# The pages share their own top navigation (dashboard/theme.py), so the stock sidebar list is hidden.
+showSidebarNavigation = false
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+# Live Ask attachments: the API accepts at most 1 MB PNG / 2 MB WAV, so the uploader refuses anything over 2 MB
+# before it is even uploaded (the page explains the exact per-type limit).
+maxUploadSize = 2

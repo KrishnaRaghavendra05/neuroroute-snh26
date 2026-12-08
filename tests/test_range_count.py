@@ -101,7 +101,7 @@ def test_only_the_question_is_used():
     ("How many integers from 1 to 60 inclusive are divisible by 3 and 5?", "unsupported condition"),
     ("How many integers from 1 to 99 inclusive contain the digit 7 exactly twice?", "unsupported condition"),
     ("Quick check: how many integers from 1 to 60 inclusive are divisible by 4?", "unsupported condition 'quick check"),
-    ("How many integers from 1 to 60 are divisible by 4?", "must say it is inclusive"),
+    ("How many integers from 1 to 60 are divisible by 4?", "does not say whether its endpoints count, and 60 meets"),
     ("How many integers from 60 to 1 inclusive are divisible by 4?", "starts at 60, after its end 1"),
     ("How many integers from 1 to 60 inclusive contain the digit 12?", "'12' is not a single digit"),
     ("How many integers from -5 to 5 inclusive are divisible by 2?", "no whole-number range"),
@@ -111,6 +111,32 @@ def test_only_the_question_is_used():
 def test_unsupported_or_out_of_bounds_is_an_error(query, detail):
     r = calculate(query, [])
     assert r.status == "error" and r.output == "" and detail in r.detail
+
+
+@pytest.mark.parametrize("query, kind", [
+    # arithmetic the counter cannot read: strict
+    ("How many integers from 1 to 12 inclusive are divisible by 3!?", "malformed_expression"),
+    ("How many integers from 1 to 64 inclusive are divisible by 2^3?", "malformed_expression"),
+    # well-formed language it does not handle: the model may answer, labelled not calculator-verified
+    ("How many integers from 1 to 60 inclusive are divisible by 3 or 5 and are even?", "unsupported_calculation"),
+    ("How many integers from 1 to 1000000000 inclusive are divisible by 3?", "unsupported_calculation"),
+    # the answer depends on a reading the question does not fix
+    ("How many integers from 1 to 60 are divisible by 4?", "ambiguous"),
+    ("How many integers from 10 to 30 contain the digit 3?", "ambiguous"),
+])
+def test_counting_errors_say_what_kind_of_failure_they_are(query, kind):
+    r = calculate(query, [])
+    assert r.status == "error" and r.output == "" and r.error_kind == kind
+
+
+@pytest.mark.parametrize("query, count", [
+    ("How many integers from 1 to 50 are divisible by 6?", 8),   # neither 1 nor 50 qualifies
+    ("How many integers from 11 to 29 contain the digit 5?", 2),  # 15 and 25; endpoints do not contain 5
+])
+def test_unstated_inclusivity_is_counted_when_the_endpoints_cannot_matter(query, count):
+    r = calculate(query, [])
+    assert r.status == "ok" and r.output.startswith(f"count = {count} (")
+    assert "neither endpoint meets the condition, so the count is the same either way" in r.output
 
 
 def test_a_huge_range_is_refused_before_enumerating():
@@ -312,19 +338,40 @@ def test_ask_review_cases_release_the_true_count(ask, query, count, evidence):
     assert f"matches the calculator result {count}" in t["assessment"]["reasons"][0]
 
 
-@pytest.mark.parametrize("query", [
-    "How many integers from 1 to 12 inclusive are divisible by 3!?",                    # factorial: unsupported
-    "How many integers from 1 to 60 inclusive are divisible by 4 or 6 and are odd?",   # extra condition
-    "How many integers from 1 to 60 are divisible by 4 or 6?",                         # inclusivity unstated
-    "How many integers from 1 to 5000000 inclusive are divisible by 4?",               # oversized
-])
-def test_ask_unsupported_counting_never_gives_a_confident_partial_count(ask, query):
+def test_ask_malformed_counting_never_gives_a_count(ask):
     prov = Restating()
-    t = ask(query, prov)
+    t = ask("How many integers from 1 to 12 inclusive are divisible by 3!?", prov)  # factorial: malformed
     tool = next(s for s in t["steps"] if s["step"]["kind"] == "tool")
     assert tool["status"] == "failed" and "cannot count" in tool["error"] and not tool["output"]
     assert prov.prompts == []  # the model is never asked, so nothing is released
     assert t["status"] == "failed" and t["stop_code"] == "step_failed" and not t["answer"]
+
+
+def test_ask_counting_whose_endpoints_matter_asks_instead_of_guessing(ask):
+    prov = Restating()
+    t = ask("How many integers from 1 to 60 are divisible by 4 or 6?", prov)  # 60 qualifies: inclusivity matters
+    tool = next(s for s in t["steps"] if s["step"]["kind"] == "tool")
+    assert tool["status"] == "not_applicable" and "endpoints count" in tool["output"] and not tool["error"]
+    assert prov.prompts == []  # no model call, no count
+    assert (t["status"], t["stop_code"], t["answer"]) == ("needs_clarification", "needs_clarification", "")
+    assert t["clarification"]["question"] == "Should the endpoints 1 and 60 be included in the count?"
+
+
+@pytest.mark.parametrize("query", [
+    "How many integers from 1 to 60 inclusive are divisible by 4 or 6 and are odd?",   # extra condition
+    "How many integers from 1 to 5000000 inclusive are divisible by 4?",               # oversized
+])
+def test_ask_unsupported_counting_never_gives_a_confident_partial_count(ask, query):
+    """Well-formed but beyond the counter: the model answers on its own arithmetic. No partial count is
+    computed or passed on, and nothing calls the answer calculator-verified."""
+    prov = Restating("There are 0 such integers.")
+    t = ask(query, prov)
+    tool = next(s for s in t["steps"] if s["step"]["kind"] == "tool")
+    assert tool["status"] == "not_applicable" and "cannot count" in tool["output"] and not tool["error"]
+    assert "not checked by the calculator" in tool["output"]
+    assert len(prov.prompts) == 1 and "[Tool result: calculator]" not in prov.prompts[0]
+    reasons = t["assessment"]["reasons"]
+    assert reasons[0].startswith("not calculator-verified") and not any("matches the calculator" in r for r in reasons)
 
 
 # ---- confidence check: the count the draft asserts, not every number in its explanation ------------

@@ -28,6 +28,17 @@ def api_url() -> str:
     return os.environ.get("NEUROROUTE_API_URL") or DEFAULT_URL
 
 
+def health(url: str | None = None, timeout: float = 1.5) -> bool:
+    """Whether the NeuroRoute API at `url` (default api_url()) answers GET /health: a local liveness probe. It
+    says nothing about the backend's Groq key, which never leaves the backend."""
+    base = (url or api_url()).rsplit("/ask", 1)[0]
+    try:
+        with httpx.Client(timeout=timeout, transport=TRANSPORT) as client:
+            return client.get(base + "/health").status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
 def timeout_s() -> float:
     try:
         return float(os.environ.get("NEUROROUTE_ASK_TIMEOUT_S") or DEFAULT_TIMEOUT_S)
@@ -65,9 +76,11 @@ def _detail(resp: httpx.Response) -> str:
 ANSWER_LENGTHS = ("brief", "auto", "detailed")  # POST /ask answer_length values; the backend sizes each
 
 
-def ask(query: str, answer_length: str = "auto", url: str | None = None, timeout: float | None = None) -> AskOutcome:
-    """POST {"query": query, "answer_length": answer_length} once. Never raises for
-    network or HTTP problems."""
+def ask(query: str, answer_length: str = "auto", url: str | None = None, timeout: float | None = None,
+        *, image: str | None = None, audio: str | None = None) -> AskOutcome:
+    """POST {"query": query, "answer_length": answer_length} once, plus "image" / "audio" (a base64 data URL)
+    when given. Never raises for network or HTTP problems. The attachment is sent in this one request body only:
+    it is never logged, stored or put into a message."""
     url = url or api_url()
     timeout = timeout if timeout is not None else timeout_s()
     t0 = time.perf_counter()
@@ -78,7 +91,12 @@ def ask(query: str, answer_length: str = "auto", url: str | None = None, timeout
     try:
         # A plain client makes one request: httpx does not retry unless asked to.
         with httpx.Client(timeout=timeout, transport=TRANSPORT) as client:
-            resp = client.post(url, json={"query": query, "answer_length": answer_length})
+            body = {"query": query, "answer_length": answer_length}
+            if image is not None:
+                body["image"] = image
+            if audio is not None:
+                body["audio"] = audio
+            resp = client.post(url, json=body)
     except httpx.TimeoutException:
         return done(kind="timeout", message=(
             f"No response from {url} within {timeout:g} s. The backend may still be working on this request "
@@ -111,10 +129,13 @@ def ask(query: str, answer_length: str = "auto", url: str | None = None, timeout
         return done(trace=trace, http_status=status)
     if status == 422:
         return done(http_status=status, kind="validation",
-                    message=f"The API rejected the request (HTTP 422): {_detail(resp)}. Edit the question and try again.")
+                    message=f"The API rejected the request (HTTP 422): {_detail(resp)}. "
+                            + ("Check the attachment, or edit the question, and try again."
+                               if image is not None or audio is not None else "Edit the question and try again."))
     if status == 503:
         return done(http_status=status, kind="missing_key", message=(
-            f"The backend has no Groq API key (HTTP 503): {_detail(resp)} The key stays in the backend: "
-            "add GROQ_API_KEY to the .env file beside requirements.txt, then restart uvicorn."))
+            f"This question needs a model call, and the backend has no Groq API key (HTTP 503): {_detail(resp)} "
+            "The key stays in the backend: add GROQ_API_KEY to the .env file beside requirements.txt, then restart "
+            "uvicorn. Requests the backend completes locally (Reliable and Scoped profiles) work without a key."))
     return done(http_status=status, kind="http_error",
                 message=f"The API answered HTTP {status}: {_detail(resp)}")

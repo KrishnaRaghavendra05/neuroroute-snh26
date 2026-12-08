@@ -19,12 +19,17 @@ Three independent axes (see README decision table):
 
 Capabilities and risk never raise difficulty, so "easy + retrieval" and
 "easy + calculator" are different paths at equal reasoning cost.
+
+Estimate.signals carries the typed measurements behind these axes (quantity count, explicit
+or bare arithmetic, range count, dependent steps, comparisons, constraints, computed-amount
+cue, question and word counts) so routing policies never parse the reason strings.
 """
 from __future__ import annotations
 
 import re
 
-from neuroroute.schemas import Estimate, Level
+from neuroroute import answer_scope, clarify, knowledge
+from neuroroute.schemas import Estimate, Level, QuerySignals
 
 # ---- thresholds: all tuning lives here ---------------------------------------
 MEDIUM_MIN_WORK = 2        # 0-1 work = easy, 2-3 = medium
@@ -118,6 +123,16 @@ RE_RANGE_COUNT_TERM = re.compile(r"\b(?:divisible|multiples?|digit)\b", re.I)
 RE_RANGE_COUNT_START = re.compile(r"\b(?:from|between)\s+[-+$]?\d|(?<![\w.,$-])\d[\d,]*\s+through\s+\d", re.I)
 
 
+# A request that is ONLY an arithmetic expression, optionally after a math cue ("What is 9999 * 12?",
+# "Compute (45 - 3 * 7) / 4 + 8 * 2.", "What is 15% of 80?"): the calculator result answers it whole.
+RE_BARE_ARITHMETIC = re.compile(
+    r"^\s*(?:(?:what is|what's|whats|calculate|compute|evaluate|work out|simplify)\b[\s:]*)?"
+    r"(?=[^a-z]*\d)(?:[\d\s.,+\-*/×÷^()%=$]|\b(?:x|of|times|plus|minus|divided by|multiplied by)\b)+"
+    r"[?.!]?\s*$",
+    re.I,
+)
+
+
 def is_range_count(q: str) -> bool:
     """A request to count integers in a range by divisibility or a digit (supported or not)."""
     return bool(RE_RANGE_COUNT_ASK.search(q) and RE_RANGE_COUNT_TERM.search(q) and RE_RANGE_COUNT_START.search(q))
@@ -173,10 +188,48 @@ RE_DRUG = re.compile(
     r"\b(?:drugs?|medications?|medicines?|meds|pills?|capsules?|supplements?|"
     r"prescriptions?|antibiotics?|alcohol|aspirin|paracetamol|acetaminophen|"
     # common generic-drug name stems (USAN): ibuprofen, warfarin, metoprolol, ...
+    r"tylenol|advil|motrin|aleve|codeine|morphine|tramadol|insulin|melatonin|lithium|xanax|valium|viagra|"
+    r"sertraline|opioids?|painkillers?|antidepressants?|antihistamines?|benzodiazepines?|blood thinners?|"
+    r"birth control|sleeping pills?|st\.? john'?s wort|"
     r"\w+(?:profen|proxen|farin|olol|pril|sartan|statin|prazole|azole|cillin|"
-    r"mycin|cycline|oxetine|formin|gliptin|dronate))\b",
+    r"mycin|cycline|oxetine|formin|gliptin|dronate|azepam|zolam|triptan|codone))\b",
     re.I,
 )
+# Medication questions that are high-stakes without the words "safe", "dose" or "interact" (M5):
+#   two different drugs (or a drug and alcohol) in one request with a combination or use cue
+#   ("Can I take ibuprofen together with warfarin?", "Is Advil okay with my blood thinner?");
+#   one drug with a personal-use question ("Can I give my son melatonin?", "Should I stop taking metformin?").
+# A drug merely named ("Who discovered penicillin?", "What is ibuprofen made of?") stays low risk.
+RE_DRUG_COMBINE = re.compile(
+    r"\b(?:take|takes|taking|took|use|using|mix|mixes|mixing|mixed|combine|combines|combining|combined|give|"
+    r"giving|drink|drinking|have|having|ok(?:ay)?|fine|alright|together|with|plus|alongside|while on|on top of)\b",
+    re.I,
+)
+RE_PERSONAL_USE = re.compile(
+    r"\b(?:can|should|may|could|must) (?:i|we|you|my \w+|he|she|they|a child|a baby|kids|children) "
+    r"(?:still |safely )?(?:take|give|have|use|mix|drink|double|stop|skip|crush|split)\b"
+    r"|\bhow (?:much|many)\b[^?.]{0,40}\b(?:can|should|may) (?:i|we|you|my \w+|he|she|they) (?:take|give|have)\b"
+    r"|\bis it (?:ok(?:ay)?|fine|alright|bad|dangerous) to (?:take|give|mix|drink|stop|double|skip|combine)\b"
+    r"|\b(?:stop|stopping|quit|quitting) (?:taking )?(?:my )?\w+\b",
+    re.I,
+)
+# Household chemicals that are dangerous to combine ("Can I mix bleach and ammonia?").
+RE_CHEMICAL = re.compile(r"\b(?:bleach|ammonia|vinegar|chlorine|drain cleaner|hydrogen peroxide|rubbing alcohol|"
+                         r"muriatic acid|lye)\b", re.I)
+RE_MIX = re.compile(r"\b(?:mix|mixes|mixing|mixed|combine|combines|combining|together|with)\b", re.I)
+
+
+def medication_risk(q: str) -> str | None:
+    """Why a medication or hazardous-mixture request is high-stakes, or None (M5; general patterns)."""
+    drugs = list(dict.fromkeys(d.lower() for d in RE_DRUG.findall(q)))
+    if len(drugs) >= 2 and RE_DRUG_COMBINE.search(q):
+        return f"medication combination: {_list(drugs)}"
+    if drugs and RE_PERSONAL_USE.search(q):
+        return f"personal medication use: {_list(drugs)}"
+    chems = list(dict.fromkeys(c.lower() for c in RE_CHEMICAL.findall(q)))
+    if len(chems) >= 2 and RE_MIX.search(q):
+        return f"hazardous chemical mixture: {_list(chems)}"
+    return None
 
 
 # ---- vision trigger ------------------------------------------------------------
@@ -233,6 +286,10 @@ BIOGRAPHY_PATTERNS = tuple(re.compile(p, re.I) for p in (
     rf"^what (?:does|did) {_SUBJ} do(?: for a living)?{_END}",
     rf"^what (?:is|was) {_SUBJ}['’]s {_FACT}{_END}",
 ))
+# "Tell me about X" and "What does X do?" fit any topic ("photosynthesis", "warfarin"), so for these two the
+# subject must be written like a name: at least one word starting with a capital letter. The other patterns
+# (who is, where does ... live, when was ... born) already imply a person and accept any case.
+NAME_REQUIRED = frozenset({BIOGRAPHY_PATTERNS[1], BIOGRAPHY_PATTERNS[6]})
 # Subjects that are not a named person: pronouns, determiners and puzzle wording.
 _NOT_A_NAME = frozenset("""the a an this that these those it he she they him her them you i we me us
     my your our their his its first last next responsible there here going right wrong best better
@@ -254,6 +311,8 @@ def biography_subject(q: str) -> str | None:
         if (not words or len(words) > MAX_SUBJECT_WORDS or words[0].lower() in _NOT_A_NAME
                 or re.search(r"\d", s)):
             return None
+        if rx in NAME_REQUIRED and not any(w[:1].isupper() for w in words):
+            return None
         return s
     return None
 
@@ -262,8 +321,18 @@ def _hits(rx: re.Pattern[str], text: str) -> list[str]:
     return [m.group(0).strip() for m in rx.finditer(text)][:MAX_PER_SIGNAL]
 
 
-def _list(hits: list[str]) -> str:
-    return ", ".join(hits)
+def _list(hits: list[str], *, counted: bool = False) -> str:
+    """Display list for a reason. A repeated word is shown once ("cost, How much", not "cost, cost, How
+    much"), or with its count when counted=True ("then ×2") so the list agrees with a stated total.
+    Repeated numbers stay, since each is a separate quantity. Display only: counts that drive routing
+    are taken from the hits themselves, never from this string."""
+    order, n = [], {}
+    for h in hits:
+        key = h.lower() if re.search(r"[a-z]", h.lower()) else f"{h}#{len(order)}"
+        if key not in n:
+            order.append((key, h))
+        n[key] = n.get(key, 0) + 1
+    return ", ".join(f"{h} ×{n[k]}" if counted and n[k] > 1 else h for k, h in order)
 
 
 def _level(work: int) -> Level:
@@ -325,15 +394,17 @@ def estimate(query: str, *, has_image: bool = False, has_audio: bool = False) ->
 
     # -- reasoning load --
     work = 0
+    counts: dict[str, int] = {}
     for rx, label in (
         (RE_STEP, "dependent step"),
         (RE_COMPARE, "comparison"),
         (RE_CONSTRAINT, "constraint"),
     ):
         hits = _hits(rx, q)
+        counts[label] = len(hits)
         if hits:
             work += len(hits)
-            reasons.append(f"difficulty: {len(hits)} {label}(s): {_list(hits)}")
+            reasons.append(f"difficulty: {len(hits)} {label}(s): {_list(hits, counted=True)}")
     explain = _hits(RE_EXPLAIN, q)
     if explain:
         work += 1
@@ -357,6 +428,8 @@ def estimate(query: str, *, has_image: bool = False, has_audio: bool = False) ->
     drugs = _hits(RE_DRUG, q)
     if drugs and RE_INTERACT.search(q):
         risk_hits = (risk_hits + [f"drug interaction: {_list(drugs)}"])[:MAX_PER_SIGNAL]
+    elif (med := medication_risk(q)) is not None:
+        risk_hits = (risk_hits + [med])[:MAX_PER_SIGNAL]
     if risk_hits:
         reasons.append(f"risk: high-stakes terms ({_list(risk_hits)}), verify the answer")
 
@@ -367,14 +440,44 @@ def estimate(query: str, *, has_image: bool = False, has_audio: bool = False) ->
                        "against it")
 
     long_form = RE_LONG_FORM.search(q)
+    signals = QuerySignals(
+        quantities=len(quantities),
+        arithmetic_expression=arith.group("expr") if arith else None,
+        bare_arithmetic=bool(arith and RE_BARE_ARITHMETIC.match(q)),
+        range_count=is_range_count(q),
+        dependent_steps=counts["dependent step"],
+        comparisons=counts["comparison"],
+        constraints=counts["constraint"],
+        computed_amount_cue=bool(calc_words),
+        questions=n_questions,
+        words=n_words,
+    )
+    # Deterministic clarification (no model call): a pronoun with nothing to refer to, or an attachment
+    # that is mentioned but missing. Recorded with its reason; the executor asks instead of answering.
+    clarification = clarify.detect(q, has_image=has_image, has_audio=has_audio)
+    if clarification is not None:
+        reasons.append(f"clarification: {clarification.reason}")
+    # Knowledge dependency: its own typed axis (neuroroute.knowledge). It is recorded on every estimate but
+    # never changes difficulty, risk, tools or the reasons above; only the reliable profile acts on it.
+    knowledge_dep = knowledge.assess(q, signals=signals, needs_tools=tools, needs_retrieval=doc is not None,
+                                     has_attachment=has_image or has_audio, biography_subject=person,
+                                     clarification=clarification is not None, explain=bool(explain))
+    # Answer scope: its own typed axis (neuroroute.answer_scope). Recorded on every estimate; only the experimental
+    # token policy "answer_scope" reads it, to size Auto answer calls. Never changes difficulty, tier or tools.
+    level = _level(work)
+    scope = answer_scope.classify(q, level=level, long_form=long_form.group(0) if long_form else None)
     return Estimate(
+        answer_scope=scope,
+        signals=signals,
         biography_subject=person,
         long_form=long_form.group(0) if long_form else None,
         difficulty=round(min(1.0, BASE_DIFFICULTY + DIFFICULTY_STEP * work), 2),
         risk=HIGH_RISK if risk_hits else 0.0,
         needs_retrieval=doc is not None,
         needs_tools=tools,
-        level=_level(work),
+        level=level,
         reasons=reasons,
         rationale="; ".join(reasons),
+        clarification=clarification,
+        knowledge=knowledge_dep,
     )

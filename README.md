@@ -18,9 +18,43 @@ py -m venv .venv
 
 These commands call the virtual environment's Python directly, so there is no activation step and no PowerShell execution-policy change. The Windows rehearsal used Python 3.14.6.
 
-In the browser tab that opens, choose **Policy progression** in the sidebar. It reads the three saved live benchmark runs packaged in `demo_data/policy_progression/`. It shows each adaptive policy against always-large on 18 preregistered development questions (10 → 15 → 15 correct), and lets you click into the model calls behind each result. See [Policy progression](#policy-progression-saved-live-runs-offline) for a 60-second walkthrough.
+The browser tab that opens has four destinations in the navigation bar:
 
-**Live Ask** is different: it sends a *new* question to a running NeuroRoute API, which makes real, billed Groq calls and needs `GROQ_API_KEY` (see [Live Ask](#live-ask-your-own-question-real-backend)). The Policy progression page never sends anything.
+- **Home:** what NeuroRoute does, three verified highlights from the 31-question Reliability study, and the ways in.
+- **Playground:** ask your own question (text, image or audio) against a running backend, or switch to **Offline demo · no backend** to replay twelve real routing scenarios with no backend or key.
+- **Performance:** the recorded evidence, in three separate sections: **Adaptive vs Fixed** (18 development questions, adaptive NeuroRoute vs always-large), **Reliability study** (31 questions, Reliable vs Optimized profiles) and **Policy progression** (three adaptive policies). The saved-run browser is linked from there as the **Benchmark run viewer**.
+- **How It Works:** the six stages of a request, with seven interactive example pathways.
+
+**60-second guided demo.** On Home, click **▶ 60-second guided demo**. Five offline steps, each with its question, result, pathway and a one-sentence explanation:
+1. A small-model answer.
+2. A calculation with zero model calls.
+3. A measured image.
+4. An escalation.
+5. A withheld answer.
+
+Model replies in the demo are simulated, and are labelled as such. It needs no key, backend or network.
+
+**90-second judge walkthrough**
+1. **Home (10 s):** read the one-line pitch and the three figures. Each figure links to its evidence.
+2. **Guided demo (40 s):** click **▶ 60-second guided demo**, then **Next →** through the five steps. Watch the pathway replay at each step, and click any node to inspect it.
+3. **Performance (25 s):** **Adaptive vs Fixed** shows the trade-offs:
+   - 15/18 correct vs 14/18;
+   - 0 wrong releases vs 2;
+   - 3.3% lower estimated cost;
+   - 39.6% higher median latency.
+
+   Then open **Reliability study** for the separate 31-question run.
+4. **How It Works (15 s):** pick **Calculator**, then **Escalation**, and compare the two pathways.
+
+The old page URLs (`/Policy_progression`, `/Reliability_study`, `/Explore_a_route`, `/Live_Ask`) still open, and highlight their new destination in the navigation.
+
+**Asking your own question** in the Playground sends it to a running NeuroRoute API. Questions that need a model make real, billed Groq calls (see [Live Ask](#live-ask-your-own-question-real-backend)). Under the `reliable`, `scoped` and `scoped_checked` profiles, arithmetic, counting, element and unit facts, image and audio measurements and clarifications are answered locally with no model call. These **work without `GROQ_API_KEY`**, but the backend must still be running (see [Keyless operation](#keyless-operation-no-api-key)):
+
+```powershell
+.\.venv\Scripts\python.exe scripts/launch.py api --profile scoped_checked
+```
+
+The Playground shows a one-line status saying whether the backend is reachable. Home, Performance, How It Works, the guided demo and the offline demo never send anything.
 
 Three tiers (Groq), each a different model:
 
@@ -171,6 +205,60 @@ Each plan has exactly one `model` step. The router leaves `args`, `budget_ms` an
   - In the benchmark, `summary.json` has `generation.adaptive_medium_drafter`, and each `results.jsonl` row has `drafter_reason`.
 - **Consequence:** the draft now runs on the largest tier, so a completed draft that the confidence check rejects (for example, a calculator mismatch) has no stronger tier to escalate to. It is withheld instead. A cut-off draft still gets its same-model retry under `NR_TRUNCATION_RETRY=same_model_larger_cap`.
 - **The always-large baseline** keeps its fixed one-call, 512-token plan.
+
+### Experimental: adaptive first-call allocation (opt-in)
+
+`NR_TOKEN_POLICY=adaptive_first_call` (default `route_cap`) is read per request by `POST /ask`, the offline Explore page and the benchmark's adaptive arm. All three build plans through `neuroroute.planning.plan_request`, and `router.first_call_allocation` owns the rule. It sizes only the **first** answer call of an Auto route without a verify step, from typed estimator signals (`Estimate.signals`):
+
+| Workload | When | First-call cap |
+|---|---|---|
+| direct | none of the triggers below | the route cap (easy 128, medium 256) |
+| multi_step | a word problem combining 3+ quantities (not a bare expression), a range count, a dependent step, retrieval plus a computed amount, or 2+ comparisons/constraints | 512 |
+| complex | a hard route on the top tier with no verify step, so no later answer call can run | the route's whole allowance (at most 1024) |
+
+- **Budget:** the call ceiling and the regeneration cap are unchanged. The request total grows only to fit the first cap plus one regeneration at the route cap. Under `NR_TRUNCATION_RETRY=same_model_larger_cap` the easy, medium and hard totals stay 640, 768 and 1024. A same-model retry is kept only while it is larger than the first cap.
+- **Cut-off answers:** under this policy, a cut-off answer is never followed by a call whose cap is not larger. The request stops `budget_exhausted` with the reason.
+- **Unchanged:** Brief, Detailed, long-form Auto, high-risk and biography routes.
+- **Trace:** `plan.token_policy` and `plan.first_call` record the workload, the triggers, the caps and an explanation. The benchmark records `generation.adaptive_token_policy` and per-row `first_call_workload` / `first_call_explanation`.
+
+### Experimental: answer-scope token allowances (opt-in)
+
+Two short questions can need very different answers. "What year did WW2 end?" wants one number; "Who all were involved in WW2?" wants a list. Both are *easy* to the difficulty estimator (no steps, comparisons or constraints), so both used to get the same 128-token Auto cap, and the list was cut off. The estimator now records a separate **answer scope** on every estimate (`estimate.answer_scope`, `neuroroute/answer_scope.py`). It uses local word rules, with no model and well under a millisecond.
+
+| Scope | Cues (examples) | Auto cap per answer call |
+|---|---|---|
+| `simple_fact` | none of the cues below ("What year did WW2 end?") | 256 |
+| `short_explanation` | why, how does …, explain, describe, "the difference between X and Y" | 512 |
+| `enumeration` | who all, list, "name three", which countries, "what are the main causes", involved in | 1,024 |
+| `overview` | history of, an overview of, summarise, timeline of, tell me about | 1,024 |
+| `multi_part` | two or more separate requests | 256 per part (512–1,024) |
+| `comparison` | compare, contrast, differences, similarities, pros and cons, X vs Y | 1,536 |
+| `detailed_explanation` | in detail, in depth, thoroughly, comprehensive, everything about | 2,048 |
+| `complex_reasoning` | a hard route | 2,048 |
+
+- **How the cap is chosen:** when several cues match, the largest cap wins and every cue is recorded. An explicit request for brevity ("in one sentence", "briefly", "short answer") lowers the cap one step and never raises it. Request words used as nouns ("the list price", "name the capital of Peru", "summary judgment") stay simple facts.
+- **These are starting limits to benchmark, not measured optima.** Complex reasoning stays at 2,048, the Detailed cap, until a benchmark justifies 4,096. Simple facts start at 256, not 128, because live runs found reasoning models spending a 128-token cap before writing any visible text.
+- **Who reads it:** only `NR_TOKEN_POLICY=answer_scope`. That is `adaptive_first_call` plus scope-sized Auto caps, and it applies to every answer call, regenerations included. The cap is never below the route's own cap. Every other policy ignores the scope (tested byte for byte). Brief and Detailed keep their caps. The call ceiling, tier, tools, risk handling and verifier cap are unchanged. The request total is calls × cap, as with Detailed.
+- **Cut-off answers:** as under `adaptive_first_call`, a cut-off answer is never followed by a call with an equal or smaller cap. A simple fact still gets its 512-token same-model retry under `NR_TRUNCATION_RETRY=same_model_larger_cap`.
+- **Trace and dashboard:** `plan.answer_scope` records the scope, the cap and the cues. Live Ask shows it in the token budget and under **Why this route?**, and the pathway shows it on the Estimator and Router nodes.
+- **Profile:** `py scripts/launch.py all --profile scoped` runs reliable with `NR_TOKEN_POLICY=answer_scope`. It is experimental and not a production default.
+- **Measured so far:** only in small live development checks (see [Live development checks](#live-development-checks-not-the-published-benchmark)), not in the published benchmark. Bigger caps are ceilings, and you pay only for generated tokens, but a longer answer takes longer to generate.
+
+### Experimental: Scoped Checked (scope-aware retries and list verification)
+
+`NR_FACT_POLICY=knowledge_checks_scoped` (profile `scoped_checked`) is `scoped` plus four changes. They were built from failures seen live, and every other profile is unchanged.
+
+- **List-aware independent check.** For an enumeration question, the cross-check model is asked for a comma-separated list, and the draft is compared item by item, with a small alias table (US / United States, UK / Britain, ...).
+  - **agree** only when every item is asserted, none is negated, and nothing else is claimed.
+  - **unverified detail** when content is left once the items are removed: an extra item (in any case), a description, a qualifier such as "and others", or a wrong count. This is never certified: one shorter re-draft is tried within the budget, otherwise nothing is released.
+  - **inconclusive** when an item is missing; **conflict** when an item is negated.
+  - Framing words ("consists of", "the complete list", "the main ones") and the cross-check's own group labels are not claims.
+- **The check waits for a complete draft.** A first draft that was cut off is never released, so the check is not spent on it.
+- **One larger same-model retry.** After a cut-off draft, one retry at twice the answer cap (at most 2,048), budgeted up front. The call ceiling is unchanged.
+- **Scope guidance in the prompt.** Lists, overviews and comparisons are asked to start with the answer and skip preambles. Lists are also asked to group items, put the major ones first, and say whether the list is complete or representative, never presenting a partial list as complete.
+- **A 512-token allowance for the list check.** It replaces 256 for enumeration questions only. Live, a broad list check spent 254 of 256 tokens on reasoning and was cut off. The request total grows by exactly that difference, and a cut-off check is still never accepted. The trace records `plan.verify_cap_reason`, and the Live Ask budget inspector shows the allowance and its reason.
+
+**Limitation:** open-ended "who all" questions such as "who all were involved in world war 2" are still withheld. A good answer names more participants than the cross-check's list, and the strict list check cannot certify those extras. This is the intended safe outcome, not a wrong release.
 
 ## Executor (Day 3)
 
@@ -344,7 +432,8 @@ for q in ["What is 1847 * 392?",
 | high risk, no distinct verifier model configured | 200 | `status: "awaiting_verification"`, `draft` set, `answer` empty |
 | a step failed (retrieval, calculator, provider) | 200 | `status: "failed"`; the failed and skipped steps and earlier evidence are kept |
 | missing, blank or non-string `query`, an `answer_length` other than the three lowercase values, or any extra field such as `tier` | 422 | no model call |
-| no `GROQ_API_KEY` configured | 503 | short message naming the key, never the key itself |
+| no `GROQ_API_KEY` configured, and the request needs a model call | 503 | short message naming the key, never the key itself |
+| no `GROQ_API_KEY` configured, and the request completes deterministically (reliable, scoped, scoped_checked; see [Keyless operation](#keyless-operation-no-api-key)) | 200 | the local answer, 0 model calls, $0 |
 
 | a needed model call blocked by the request budget | 200 | `status: "budget_exhausted"`, `stop_reason` names the limit; no extra provider call |
 
@@ -415,7 +504,7 @@ A malformed, oversized or non-PNG attachment gets **HTTP 422** (`{"detail": "ima
 - **What counts as a red-versus-blue question:** it must name both colours **and** tie them to image coverage, area or pixel quantity ("cover", "area", "pixels", "majority of this image", "dominates the image"). A bare "more" isn't enough, so "Is red wine more expensive than blue cheese?" stays a text question even with an image attached.
 - **Red-versus-blue question plus an image** ("Does red or blue cover more of this image?", "Are there more red or blue pixels?"): the estimator adds the tool `vision_red_blue` with the reason "vision: asks whether red or blue covers more of the attached image". The tool counts the actual pixels, and its evidence is recorded on the trace's tool step and sent to the model as a `[Tool result: vision_red_blue]` block.
 - **Any other question with an image** ("Who painted the Mona Lisa?"): the ordinary text route runs, and no pixels are measured.
-- **Red-versus-blue question that mentions an image but attaches none:** HTTP 200 with `status: "failed"`, `stop_code: "step_failed"`, and a `stop_reason` that starts "tool step failed: … missing image". Zero provider calls are made.
+- **A question that refers to an image ("this image", "the attached image") but attaches none:** HTTP 200 with `status: "needs_clarification"`, `stop_code: "needs_clarification"`, and a `stop_reason` such as "needs clarification: the question refers to 'this image', but no image was attached". Zero provider calls are made. A red-versus-blue question that names no image ("Are there more red or blue pixels?") is treated as a text question.
 
 **Counting rule** (in `neuroroute/tools/vision.py`; pixels are converted to 8-bit RGBA):
 - **Red:** R > G and R > B.
@@ -479,7 +568,7 @@ A malformed, truncated (declared frames missing), oversized or unsupported attac
 **Routing:**
 - **Halves loudness question plus audio** ("Which half of this recording is louder?", or "…louder, the first or the second?"): the estimator adds `audio_half_levels` with the reason "audio: asks whether the first or second half of the attached recording is louder". The question needs a loudness cue (louder, quieter, volume, RMS…) plus either "which half" / "which of the two halves", or halves naming both "first" and "second".
 - **Any other question with a WAV attached** ("Who painted the Mona Lisa?", "Which half of the recording features the interview?"): the text route runs, and no samples are measured. With both a PNG and a WAV attached, only the measurement that matches the question runs.
-- **Halves question that names a recording but attaches no audio:** HTTP 200 with `status: "failed"`, `stop_code: "step_failed"`, and a `stop_reason` mentioning "missing audio". Zero provider calls are made.
+- **Halves question that names a recording but attaches no audio:** HTTP 200 with `status: "needs_clarification"`, `stop_code: "needs_clarification"`, and a `stop_reason` such as "needs clarification: the question refers to 'this recording', but no audio was attached". Zero provider calls are made.
 
 **Rule** (`neuroroute/tools/audio.py`; "louder" means higher **RMS amplitude**):
 - The recording is split into two windows of `n // 2` frames; with an odd frame count, the middle frame is omitted.
@@ -614,7 +703,8 @@ After generation, `confidence.assess(trace, attempt)` decides whether one draft 
 
 The answer is **accepted** only if the score is at least 0.5 and no override applies. A supported verdict cannot override a calculator contradiction.
 
-- **Final claim:** the last sentence that contains a number. Earlier sentences are treated as working and never override it. In that sentence, the last number after a conclusion phrase ("answer", "total", "is", "=", …) wins; otherwise the sentence must state exactly one number.
+- **Final claim (plain arithmetic):** the last sentence that contains a number. Earlier sentences are treated as working and never override it. In that sentence, the last number after a conclusion phrase ("answer", "total", "is", "=", …) wins; otherwise the sentence must state exactly one number. A number named as an identifier ("reference number 724024", "order #12") is ignored.
+- **Final claim (money word problems):** when the calculator's result is a money amount (`total = $265 (…)`, `$1,450 × 3 = $4,350`), `neuroroute/money_claims.py` reads the draft's final payable amount instead. Every number gets a role from its unit and the words next to it: final amount ("the total is", "pays", "amount due", "… gives", "after the discount", "Answer:"), subtotal ("subtotal", "original", "before the discount"), discount or coupon, rate ("per month", "each"), fee or tax, arithmetic operand, parenthetical working, ruled-out value ("not $30"), count or period ("9 months"), percentage, or identifier ("membership number 265", "#265"). An amount followed by more arithmetic in its sentence is intermediate ("That is $24, minus the $5 coupon gives $19" claims 19); an explicit correction replaces earlier amounts; two different final amounts, alternatives, a range, or an approximate or tentative final amount leave the claim **unresolved**, which escalates under the usual bounded policy. The reader never sees the calculator's value, so no number is chosen because it matches it (`tests/test_money_conclusions.py` holds each draft fixed while the calculator value changes).
 - **Range counts:** when the calculator returned `count = N (…)`, the input domain, the rule's divisors or digit ("divisible by 4 or 6", "the digit 7") and the number of integers examined ("examined all 200 numbers") are set aside before the final claim is read. So "… divisible by 4 or 6 is **56**. (The tool examined all 200 numbers.)" claims 56, with no false alternatives. What a range describes is read from its whole clause before it is set aside; the claim is extracted first and only then compared with the calculator, so matching the calculator value or the input endpoints never decides which number is read. A range is the input domain when it opens the sentence as context for a main clause that states the count ("Between 1 and 60 inclusive, 16 integers qualify" claims 16, so "… 15 integers qualify" is rejected because 15 differs from 16). It is also the domain when it follows a noun naming the integers counted ("Exactly 1 integer from 1 to 6 inclusive qualifies", "all 60 numbers from 15 to 74"), unless the clause says the answer *is* those integers ("The possible answers are integers between 2 and 6"). A count of them is still a count: "The answer is the number of integers from 1 to 60 that qualify, which is 16" claims 16, and the same sentence ending "which is 15" is rejected because 15 differs from 16. "Inclusive", "range" and "interval" are not evidence of the domain, and answer wording ("the range of possible answers is between 2 and 6") marks the answer. Explicit revision wording before "from A to B" makes it a revision, even with a pronoun ("I revise it from 1 to 6"), and its new value is the claim. Any other range leaves the count unresolved and escalates, including "the final count is between 1 and 6", "It is between 1 and 6 inclusive" and an opening range with no plain count after it ("Between 2 and 6, I would say", "Between 15 and 17, 16 is most likely"). The claim is read from the end of the draft. The sentence that states the count must state it definitely: "I think 16 integers might qualify" or "Perhaps 16 integers qualify" is tentative and escalates. Uncertainty before that sentence is resolved by it ("I initially thought 15 might qualify. After checking, exactly 16 integers qualify." claims 16). A later sentence that only describes the integers ("No other numbers between 1 and 60 qualify") leaves the earlier count standing, but a later sentence that puts it in doubt ("Other integers from 2 to 6 might also qualify", "I am not certain of this count") leaves it unresolved. An explicitly recalled guess is history, wherever it appears: "There are 15 such integers. I first guessed 16." claims 15 and is rejected because 15 differs from 16, "I first guessed 15, but after checking I get 16." claims 16, and "I first guessed 16." alone states no current count and escalates. A later count never silently replaces an earlier, different definite count. "There are 15 such integers. There are 16 such integers." is unresolved in either order, and so is any trailing 16 after a definite 15 ("My guess was 16", "Earlier I said 16"). The later count stands only when wording before it says it replaces the earlier one: a revision ("I revise my answer to 16" claims 16; "… to 15" is rejected because 15 differs from 16) or a concluding marker ("Therefore", "After checking", "In total"), and never when the sentence looks back at an earlier attempt ("Overall, my first attempt said 16"). "Actually" and "final" are not treated as replacing wording, so "My final answer is 16" after a definite 15 escalates. Agreeing restatements ("There are 16 such integers. In total, 16 qualify.") are accepted, and the range, divisors and population examined are never counted as competing answers. A count the draft rules out is never its answer, whatever word introduces it: "There are 15 such integers. So 16 is impossible." claims 15 and is rejected because 15 differs from 16, "There are 16 such integers. So 15 is impossible." and "The count is not 15. Exactly 16 integers qualify." claim 16, "The count cannot be 16." alone states no count, and "Exactly 16 integers qualify. The count cannot be 16." both states and rules out 16, so it is unresolved. Negation of anything other than a number ("not divisible by 5") describes the integers and denies no count. In none of these cases does the check fall back to an earlier number. A wrong stated count is still rejected when the right number appears as an endpoint or divisor. "Either 18 or 20" stays ambiguous, and a reply that only repeats the range or population states no count.
 - **Approximate results** (`≈`) are compared at the precision the calculator shows. For 24 ÷ 7 ≈ 3.4285714286, both `3.43` (rounded) and `3.428571428571…` (rounds to the displayed value) agree, while `3.52` does not. A draft of any length is safe. If the check itself raises, `/ask` still returns HTTP 200 with status `failed`, assessment decision `withhold`, and a `stop_reason` beginning "confidence check failed:". The draft and usage are kept, and the answer stays empty. `needs_escalation` is reserved for a completed check whose decision is `escalate`.
 
@@ -661,6 +751,142 @@ for q, replies in cases:
     print(f"  models called: {prov.models} | calls used {b['model_calls_used']}/{b['limits']['max_model_calls']}, tokens left {b['output_tokens_remaining']}\n")
 '@ | py -
 ```
+
+### Evidence labels and the opt-in fact policy
+
+Every assessment now carries `evidence`, which says what backs the draft. It is descriptive and never changes a decision:
+`tool_evidence` (a calculator, pixel or RMS result matches), `retrieved_evidence` (the draft cites a retrieved source, or a reference check supports it), `model_cross_check` (another model agreed; agreement is not proof), `unverified_model_knowledge` (released with nothing checking it) and `insufficient_information` (rejected, withheld or unsettled).
+
+**Audit of the default.** A direct answer with no tool, source or verifier evidence scores 0.5, which equals the threshold, so the first draft is released whatever it says (`tests/test_fact_policy.py::test_default_still_releases_an_unchecked_fact_but_labels_it`). That stays the default.
+
+`NR_FACT_POLICY=bounded_checks` (default `off`, EXPERIMENTAL, read per request, recorded as `plan.fact_policy` only when on) adds deterministic rules from `neuroroute/reliability.py`:
+
+| Case | What happens |
+|---|---|
+| a biography name matches several references, or only part of a name | `needs_clarification` listing the candidates; no model call |
+| a biography with no reference | one cross-check by the cheapest model other than the drafter; "supported" → `model_cross_check`, otherwise withheld as `insufficient_information` |
+| arithmetic the calculator could not read | the same single cross-check |
+| a time-sensitive question ("current", "latest", "population of"…) | the drafter is asked to date its information; the reasons say it may be out of date; no second call (another model is just as stale) |
+| a direct answer that says it is not sure, or gives two different answers | withheld as `insufficient_information`, not regenerated |
+| a document that is not in the local corpus | unchanged: the retrieval step fails, no answer, no invented source |
+
+At most **one** extra call per request, only in the two cross-check cases, and only when the request's own budget still has a call for it (`budget.next_call_cap`); otherwise the step is recorded as skipped ("not cross-checked") and nothing is spent. Ordinary questions make no extra call.
+
+### Knowledge-aware adaptive inference (EXPERIMENTAL, reliable profile)
+
+Reasoning difficulty, safety risk and **knowledge dependency** are separate axes. "Which element has the symbol Fe?" is easy (no reasoning) and low-risk, but its answer depends on stable factual knowledge that a small model can get wrong. Three opt-in pieces act on that. None of them changes the standard or optimized profiles.
+
+**1. Knowledge-dependency estimate** (`neuroroute/knowledge.py`; recorded as `estimate.knowledge` on every trace).
+- **Kinds:** `computable`, `supplied_context`, `stable_fact`, `named_entity`, `historical`, `scientific_technical`, `time_sensitive`, `ambiguous_factual`, `external_evidence`, `open_ended`, plus secondary kinds.
+- **Recorded for each question:** whether evidence is required, the evidence route (`tool`, `supplied_context`, `trusted_reference`, `cross_check`, `clarification`, `unavailable`, `none`), the prior uncertainty, the rule hits (`signals`) and a one-line reason.
+- **How it decides:** deterministic regex and structure rules only, local, sub-millisecond. There is no ML classifier and no question-specific entries.
+
+**2. Trusted local references** (`neuroroute/tools/facts.py`, plan tool step `trusted_reference`). These are complete collections with provenance, built by `scripts/build_reference_data.py` from the downloaded sources:
+
+| Collection | Source | Coverage |
+|---|---|---|
+| `data/references/elements.json` | PubChem Periodic Table (NCBI/NIH), retrieved 2026-12-06; NCBI places no restrictions on reuse | all 118 elements: number, symbol, name (U.S. spellings) |
+| `data/references/units.json` | NIST SP 811 Appendix B.8/B.9 and footnotes (U.S. Government work); SI prefixes from the SI Brochure | 37 units: length, mass, volume, area, speed, time, temperature; exact factors flagged from NIST boldface |
+
+- **Lookups:** forward and reverse (symbol ↔ name ↔ atomic number; unit → unit), with exact matching and normalised matching. A lower-case symbol is matched but marked as an assumption.
+- **Ambiguity is asked about, not guessed:**
+  - "CO" could be carbon monoxide or cobalt;
+  - "ton" could be a short or metric ton;
+  - "ounce" could be weight or volume.
+- **Not found or incompatible** (`Qz`, kilograms → meters): nothing is claimed, and the model path applies.
+- **Assumptions are recorded:** a bare "gallon" is read as the U.S. gallon.
+- **Offline:** no network access at any point.
+
+The draft is compared with the record:
+- entities by the first non-negated name or symbol;
+- numbers at the draft's own precision.
+
+A match is `retrieved_evidence`; a contradiction or an unclear answer is rejected and regenerated.
+
+**3. Bounded factual verification** (`NR_FACT_POLICY=knowledge_checks`, `neuroroute/factcheck.py`). This applies to a factual question that no trusted record backs (stable fact, named entity, historical or scientific). The planner reserves **one** extra call in the request budget. After the draft, the cheapest model other than the drafter's answers the question **on its own**. It never sees the draft, which avoids anchoring. Conservative rules then compare what the draft **asserts** with the independent answer. Text the draft does not assert never counts as agreement:
+- negations and rejected alternatives ("1991, not 1989", "X rather than Y", "not X but Y", "neither X nor Y");
+- misconceptions and withdrawn answers ("many people think X", "earlier I said X");
+- comparison objects ("taller than Y");
+- anything before a correction ("actually", "or rather").
+
+Further rules:
+- An explicit final-answer marker takes precedence.
+- Numbers repeated from the question are not claims.
+- Numbers compare with their units and at the precision shown.
+- When the draft asserts several candidates, the clause bound to the question's own predicate is the conclusion ("built in 1961 … fell in 1989" answers "when did it fall?").
+
+| Outcome | Rule | Result |
+|---|---|---|
+| agree | the draft's asserted conclusion matches, and nothing asserted competes | released as `model_cross_check` (secondary evidence, never "source-backed") |
+| conflict | the draft asserts a different answer, or explicitly rejects the independent one | withheld as `insufficient_information` |
+| unsupported | the independent answerer is not certain | withheld |
+| inconclusive | hedged, contradictory, approximate, partial, or no clear conclusion | withheld |
+
+- **The check is required.** When no trusted record or retrieved source backs the draft, anything other than agreement withholds it. That includes a check that could not complete:
+  - timeout;
+  - provider error;
+  - malformed or truncated reply;
+  - no distinct verifier model, or the same model identity as the drafter;
+  - no budget left.
+
+  Success is never assumed. Every attempted call stays charged.
+- **Recorded:** `trace.knowledge_verification` holds the requirement, method, outcome, whether the draft was released, and the stop reason. The independent step's `check_outcome` says why it could not complete.
+- **No extra call** for arithmetic, unit conversions, supplied context, creative or explanation requests, or time-sensitive and external questions (another model would be just as stale).
+- **Unchanged:** high-risk questions keep their mandatory verifier, and `bounded_checks` behaviour is kept.
+- **Ambiguous questions:** "Who is the prime minister?" gets a clarification, with no model call.
+
+**Deterministic tool-only completion** (`NR_COMPLETION_POLICY=deterministic`, `neuroroute/deterministic.py`; default `model`). The answer is returned with **zero model calls, zero tokens and $0** when exactly one deterministic source fully answers a single, low-risk question that asks for no explanation. The sources are:
+- a whole-question arithmetic expression ("What is 125 times 8?", "18% of 250", "12 squared");
+- a range count;
+- a money word problem;
+- a complete element or unit lookup;
+- a red-versus-blue measurement of an attached PNG (`vision_red_blue`);
+- a which-half-is-louder measurement of an attached WAV (`audio_half_levels`).
+
+Every answer is validated, and each check is listed in `trace.completion.validation`:
+- **Determinism:** the tool is re-run on the same question.
+- **Arithmetic:** an independent exact evaluator.
+- **Counts:** a closed-form (inclusion-exclusion) recount, or a digit scan.
+- **Money:** every step is recomputed.
+- **References:** a round trip (symbol, name and number; the converted value converts back) and recorded provenance.
+- **Image and audio:** see below.
+
+**Media completion (image and audio).** A media question is completed without a model only when all of these hold. If any one fails, the model path runs as in the other profiles, and `trace.completion_note` gives the reason.
+- **One media tool:** the plan used exactly one tool, and it is `vision_red_blue` or `audio_half_levels`. That tool step succeeded and recorded a structured measurement (`MediaMeasurement`). Answers are built from these numbers, never from tool or model text.
+- **A supported question:** the question is a single question (no second part such as "and why?"), asks for no explanation, and uses only a closed vocabulary of comparison words. Any digit, symbol or extra word, or a missing comparison ("red or blue", "which half … louder"), falls back to the model. For example, "Does red or blue cover more of this image by more than 10%?" falls back, with the reason naming the number.
+- **Internal consistency:** for images, red + blue + other + transparent = width × height. For audio, 2 × frames per half (+1 for an odd middle frame) = frames, the energies are non-negative, and the RMS values match the energies. In both cases the verdict matches the rule.
+- **Independent recount:** images are recounted per pixel with numpy array comparisons, not the tool's colour histogram. Audio is re-parsed with its own RIFF chunk walk (`struct`) and numpy energies. Each count and the verdict must match exactly.
+- **Determinism:** the tool is re-run on the same bytes and must give the same measurement.
+- **The answer restates the measurement:** the released sentence is parsed back. Images use the same colour reader as the confidence check. The parsed verdict must equal the measured one.
+
+The released answer is one sentence with the numbers, for example "Red covers more of the image, with 6 red pixels compared with 3 blue pixels." or "The second half is louder. Its RMS amplitude is 4,000 compared with 200 in the first half." A tie, no red or blue pixels, equal halves and silence each have their own sentence. The trace shows the model step as skipped, records the local validation time in `trace.completion.local_ms`, and carries the measurement on `trace.completion.measurement`. The standard and optimized profiles still make one model call for these questions, unchanged.
+
+Otherwise the model path runs as before, and `trace.completion_note` says why it was not completed deterministically.
+
+**Provider errors** (`neuroroute/models/provider_errors.py`). A failed call records:
+- the HTTP status;
+- the provider's error type, code and sanitized message (at most 300 characters, with credential-like strings redacted);
+- the request id;
+- the model and the token cap.
+
+Headers, prompts and model text are never recorded. Failures are classified as `auth_permission`, `invalid_parameters`, `unsupported_model`, `rate_limit`, `temporary`, `timeout`, `content_refusal` or `unknown`.
+- **Only `unsupported_model` is recoverable.** It gets one fallback to another configured model, within the same budget, recorded as a trigger. A verify step keeps a model distinct from the drafter.
+- **Never retried unchanged:** a 4xx (other than a 429 rate limit) is never resent.
+- **Never routed around:** an unexplained 400, an auth error or a refusal.
+
+The observed gpt-oss-120b HTTP 400 in the frozen 12-question run had no captured error body. It is therefore classified `unknown`, which is deliberately not recoverable.
+
+**Live Ask.** **Why this route?** adds these rows:
+- Knowledge dependency;
+- Evidence required;
+- Evidence obtained;
+- Deterministic or model;
+- Verification method;
+- Remaining uncertainty.
+
+A zero-call answer names its source, and the path shows "Deterministic answer (no model call)". The visual style is unchanged.
+
+**Tests:** `tests/test_knowledge_aware.py` (unit), `tests/test_knowledge_aware_scenarios.py` (61 scripted end-to-end scenarios, including Fe → scripted "Copper." with its inverse and element controls) and `tests/test_provider_errors.py` (mocked HTTP responses).
 
 ## Automatic escalation and termination (Day 5)
 
@@ -767,6 +993,41 @@ two wrong answers: fixture replies ['724025', '724026']
   stop_reason=escalation to large blocked: model-call limit reached (2/2 calls used); latest draft (attempt 1) rejected: arithmetic mismatch: draft concludes 724026 but the calculator gave 724024 (the final numeric sentence states one number)
 ```
 
+## Keyless operation (no API key)
+
+The live provider is created only when a request genuinely needs a model call. Planning needs only the model specifications, not the key. Under the `reliable`, `scoped` and `scoped_checked` profiles, these requests are answered locally with **0 model calls and $0, with no `GROQ_API_KEY`**:
+
+- explicit arithmetic ("What is 17 * 23?")
+- supported range counting ("How many integers from 21 to 35 inclusive are divisible by 7?")
+- trusted element references ("Which element has the symbol Fe?")
+- supported unit conversions ("How many meters are in 3 feet?")
+- PNG red-versus-blue comparisons
+- WAV "which half is louder" comparisons (non-musical test recordings)
+- deterministic clarifications ("Can you compare these?")
+
+How it behaves:
+- **A request that needs a model** gets HTTP 503 with a message naming the key. Nothing is sent and no reply is ever invented.
+- **Invalid input** is still 422.
+- **The `standard` profile** has no deterministic completion, so without a key its requests still get 503.
+- **The dashboard** labels a local answer "Answered without a model call", never as a live model execution.
+- **Tests:** `tests/test_keyless.py` checks all of this with no key, no `.env` value and the network blocked, including concurrent requests.
+
+```powershell
+py scripts/launch.py all --profile reliable     # works without a key for the requests above
+```
+
+## Live development checks (not the published benchmark)
+
+The published benchmark results are the preregistered paired runs shown on the Benchmark and Policy progression pages, for the `standard`, `optimized` and `reliable` configurations. The checks below are **separate, small development checks**. They ran one live run per question, on questions chosen to probe specific failures, so they are **not** general accuracy claims and are not combined with the benchmark. Grading used regex rules frozen before any call, and each run was reconciled independently from its saved traces and transport-level request log.
+
+| Check | Questions | Result | Wrong releases |
+|---|---|---|---|
+| `reliable` vs `scoped`, paired (code 0a26cd4) | 8 fresh | reliable 3 correct / 3 complete; scoped 5 / 4; scoped costs 26% more | 0 / 0 |
+| `scoped_checked` (before the 512 list check) | 6 (3 repeats, 3 fresh) | 5 correct and complete; WW2 withheld (list check cut off at 256) | 0 |
+| `scoped_checked` (512 list check) | 3 (2 repeats, 1 fresh) | UN Security Council and planets-with-rings complete; WW2 withheld (extra participants, unverified) | 0 |
+
+Repeated questions across different runs are historical comparisons, not paired results. The held-out evaluation set was not used.
+
 ## Evaluation dataset
 
 The benchmark's frozen inputs and answer keys. This is the dataset only; no benchmark results yet.
@@ -807,7 +1068,7 @@ It prints the composition and ends with `VALID` (exit 0) or the list of errors (
 **Scoring contract.** `scripts/score_eval.py` implements it (see "Benchmark scorer" below), and `data/eval/scoring_examples.jsonl` lists the frozen acceptance cases it reproduces. Text is compared case-folded, with accents stripped; units and `$`/`%` are read *before* punctuation is stripped.
 
 *Numbers*:
-1. **Find the final numeric claim** in the last sentence that states a number. A number after a conclusion cue wins ("the answer is 110873, not 110837" claims 110873). Alternatives ("110873 or 110874") or several unlinked numbers give no claim, which scores wrong. The size of a population examined ("examined all 200 numbers", "after reviewing all 80 records") is not the claim unless the question asks how many items were examined ("How many records were examined?"). A closing note that gives only that size is skipped. In the sentence before it, each number is judged by its own clause: it counts only if that clause reports an observed result ("we found 18 matches", "there are 18", "the number of … is 18"), does not frame it as a target, estimate or limit ("our target was 20"), and it counts items that meet the asked condition. A subset examined ("in the first 18 records") does not qualify. Nor does a count of the opposite condition: a word the question uses ("match") that appears only negated on one side and only plainly on the other is a conflict. So "We found 18 records with no match" gives nothing for "How many records contained a match?" but 18 for "How many records contained no match?", and "We found 18 records with a match" does the reverse. A negation of something the question does not mention ("We found 18 matches and no errors") does not matter, and a word used both ways ("divisible by 4 or 6 but not divisible by 9") decides nothing. "Our target was 20, but we found 18 matches" gives 18. If no number qualifies, or a reply gives only that size, nothing is credited; "no matches" is never read as 0. A digit or divisor that the question's counting rule names, repeated after the same wording ("contain the digit 7", "divisible by 3 or 5"), restates the question and is not a claim: "95 … that contain the digit 7 at least once number 95" claims 95. So is the position the question asks about, written as a digit ordinal ("What is the 8th term?" → "8th"). A sentence whose only numbers are the question's range, rule or position states no answer and is skipped; a reply with nothing else ("We need the 5th term.") is not credited. LaTeX inline math is notation, not a parenthetical aside: inside a balanced `\( … \)` the number is read as usual, so "the 8th term is `\( \boxed{383} \)`" claims 383; an unclosed `\(` still opens a parenthetical. A reply that stops mid-calculation (an open `\[` or `\begin{…}` block, or a trailing `=`, `+`, `/`, `,` or LaTeX line break) has no final answer and is not credited, even when its last number equals the key. An explicit final answer is checked the same way: "Final answer: 12 +" is not credited, but unfinished working after a complete one ("Final answer: 12. Check: 3 +") does not erase it.
+1. **Find the final numeric claim** in the last sentence that states a number. A number after a conclusion cue wins ("the answer is 110873, not 110837" claims 110873). Alternatives ("110873 or 110874") or several unlinked numbers give no claim, which scores wrong. The size of a population examined ("examined all 200 numbers", "after reviewing all 80 records") is not the claim unless the question asks how many items were examined ("How many records were examined?"). A closing note that gives only that size is skipped. In the sentence before it, each number is judged by its own clause: it counts only if that clause reports an observed result ("we found 18 matches", "there are 18", "the number of … is 18"), does not frame it as a target, estimate or limit ("our target was 20"), and it counts items that meet the asked condition. A subset examined ("in the first 18 records") does not qualify. Nor does a count of the opposite condition: a word the question uses ("match") that appears only negated on one side and only plainly on the other is a conflict. So "We found 18 records with no match" gives nothing for "How many records contained a match?" but 18 for "How many records contained no match?", and "We found 18 records with a match" does the reverse. A negation of something the question does not mention ("We found 18 matches and no errors") does not matter, and a word used both ways ("divisible by 4 or 6 but not divisible by 9") decides nothing. "Our target was 20, but we found 18 matches" gives 18. If no number qualifies, or a reply gives only that size, nothing is credited; "no matches" is never read as 0. A digit or divisor that the question's counting rule names, repeated after the same wording ("contain the digit 7", "divisible by 3 or 5"), restates the question and is not a claim: "95 … that contain the digit 7 at least once number 95" claims 95. So is the position the question asks about, written as a digit ordinal ("What is the 8th term?" → "8th"). So are both endpoints of a range the question names when the reply repeats them as one range phrase ("1–100", "1 to 100", "between 1 and 100" for "from 1 to 100"): "Thus, 47 integers in the range 1–100 are divisible by 3 or 5" claims 47. A lone endpoint ("all 100 integers") is still a claim. A range stated *as* the answer ("the final count is between 1 and 6", "Answer: 1–6") is never a restatement, even when its endpoints are the question's, so it stays ambiguous and an earlier count does not win. A number chosen as the answer that is an endpoint of a range the question does *not* name ("between 18 and 22", "18–22") is a set of possible answers and is not credited. A sentence whose only numbers are the question's range, rule or position states no answer and is skipped; a reply with nothing else ("We need the 5th term.") is not credited. LaTeX inline math is notation, not a parenthetical aside: inside a balanced `\( … \)` the number is read as usual, so "the 8th term is `\( \boxed{383} \)`" claims 383; an unclosed `\(` still opens a parenthetical. A reply that stops mid-calculation (an open `\[` or `\begin{…}` block, or a trailing `=`, `+`, `/`, `,` or LaTeX line break) has no final answer and is not credited, even when its last number equals the key. An explicit final answer is checked the same way: "Final answer: 12 +" is not credited, but unfinished working after a complete one ("Final answer: 12. Check: 3 +") does not erase it.
 2. **Check the value.** Commas are ignored, and the value must equal the key, or fall within `tolerance`.
 3. **Check the unit attached to that number.** The runner does **not** convert units; the requested unit is required.
    - No unit: the answer inherits the unit the question asks for, so it's accepted. That means a bare number, or one followed by a filler word ("450 in total").
@@ -929,7 +1190,7 @@ Any rate with a zero denominator is reported as `"unavailable"`.
 
 ## Benchmark dashboard
 
-This is a read-only Streamlit view of one saved run. It opens offline: it needs no API key, no FastAPI server, and makes no inference calls when it opens or when you change a selection. It reads only `runs/<run_id>/summary.json` and `results.jsonl`, through `dashboard/benchmark_data.py`.
+This is a read-only Streamlit view of one saved run: the **Benchmark run viewer** (`/Benchmark_runs`), linked from the bottom of **Performance**. It opens offline: it needs no API key, no FastAPI server, and makes no inference calls when it opens or when you change a selection. It reads only `runs/<run_id>/summary.json` and `results.jsonl`, through `dashboard/benchmark_data.py`.
 
 From the repo root, first create the offline sample. This is fixture data: 5 development questions covering arithmetic, retrieval and wrong released answers:
 
@@ -956,7 +1217,7 @@ py -m streamlit run dashboard/app.py
   - the answer, or "No answer released"
   - tiers called in order, calls, escalations, stop code and reason, latency, tokens and estimated cost
 
-**Explore a route** (the second page in the sidebar of the same app) runs one demo question live, offline. It uses the same estimate → route → execute code as `POST /ask`, the real local retriever and calculator, and a **scripted model** (`neuroroute/fixtures.py`, labelled "Offline fixture" on the page). Nothing runs until you press **Run example**, and the result is only shown while that question is still selected.
+**Explore a route** (now **Playground → Offline demo · no backend**; the old `/Explore_a_route` URL still works) runs one demo question live, offline. It uses the same estimate → route → execute code as `POST /ask`, the real local retriever and calculator, and a **scripted model** (`neuroroute/fixtures.py`, labelled "Offline fixture" on the page). Nothing runs until you press **Run example**, and the result is only shown while that question is still selected.
 
 | Example | What you see |
 |---|---|
@@ -970,7 +1231,17 @@ Each run shows the planned steps and the estimator's reasons, then every execute
 
 ### Live Ask (your own question, real backend)
 
-**Live Ask** (the third page in the sidebar) sends a question you type to a running NeuroRoute API with `POST /ask` and shows what the backend did. The backend owns routing, the Groq key and inference. The page only sends `{"query": "<your text>", "answer_length": "<brief|auto|detailed>"}` and renders the trace that comes back. The key never reaches the dashboard.
+**Live Ask** (now **Playground → Ask NeuroRoute**; the old `/Live_Ask` URL still works) sends a question you type to a running NeuroRoute API with `POST /ask` and shows what the backend did. The backend owns routing, the Groq key and inference. The page only sends `{"query": "<your text>", "answer_length": "<brief|auto|detailed>"}`, plus `image` or `audio` when you attach a file, and renders the trace that comes back. The key never reaches the dashboard.
+
+**Text, Image and Audio modes.** Pick a mode above the question. Each mode states what NeuroRoute can measure in it and offers suggested questions. Clicking a suggestion only fills in the question box.
+- **Image:** drag in or browse for a **PNG** (at most 1,000,000 bytes, 1,000,000 pixels and 4,096 px per side). The page shows a preview, with small images enlarged and pixels kept sharp. It also lists the dimensions, colour mode, alpha channel, size and a short sha256 fingerprint.
+- **Audio:** a mono, 16-bit PCM **WAV** (at most 2,000,000 bytes and 960,000 frames), with a player, sample rate, frames, duration and fingerprint.
+- **Checks before sending:** the page checks a file with the same limits as the API before anything is sent. A wrong type, a corrupt file or an unsupported format shows a readable error, and **Ask NeuroRoute** sends nothing.
+- **Changing the input:** **Remove attachment** clears the file. Replacing or removing the file, or switching mode, also clears the previous answer and pathway, with a note saying so. An answer is never shown beside a file it was not computed from.
+- **Sending:** the file is read only when you press **Ask NeuroRoute**. It goes out once, in that request, and is never retried. The page keeps only a summary (name, size, fingerprint), never the bytes.
+- **The result:** for a measured image or recording, the answer view and the pathway's tool inspector show the measurement as bars. For an image: red, blue and other pixels, each with its percentage of the *visible* pixels (the denominator is stated). For audio: the RMS of each half, with frames and sample rate. These come from the tool's structured measurement, never from model text. With the **reliable** profile, a supported question is answered with **0 model calls** (see [Media completion](#knowledge-aware-adaptive-inference-experimental-reliable-profile)). The pathway reads Input → Estimator → Router → Vision/Audio tool → Local validation → Deterministic answer → Released.
+
+Uploads are capped at 2 MB by `.streamlit/config.toml` (`server.maxUploadSize`).
 
 **Answer length** (Brief / Auto / Detailed, default Auto) sits inside the form beside the question. Changing it sends nothing; pressing **Ask NeuroRoute** sends the question and the selected length together, once. Use **Detailed** for an open-ended question where you want several paragraphs (up to 2,048 tokens per attempt). The caps and what they cost are in [Answer length](#answer-length). The result shows the length you submitted, with the answer cap and request budget the backend applied.
 
@@ -990,22 +1261,28 @@ py -m uvicorn neuroroute.api:app --host 127.0.0.1 --port 8000
 py -m streamlit run dashboard/app.py
 ```
 
-In the browser tab Streamlit opens, choose **Live Ask** in the sidebar, type a question (for example "What is the capital of Japan? Reply in one sentence.") and press **Ask NeuroRoute**. A spinner shows while the request runs. The result then shows:
+In the browser tab Streamlit opens, click **Playground** in the navigation bar (or **Try NeuroRoute** on the homepage), type a question (for example "What is the capital of Japan? Reply in one sentence.") and press **Ask NeuroRoute**. A spinner shows while the request runs. The result then shows:
 
 - **The outcome, first:**
   - your question, then the released answer
-  - or, if nothing was released, "No answer released" with the terminal status, the stop code, the reason, and any withheld draft. A 200 response can still carry a `failed` or `budget_exhausted` trace.
-- **Request time (client, end to end):** measured by the dashboard, including network and server time. The *sum of step times* (`trace.total_latency_ms`) appears separately under the steps table.
-- **Model calls (used / allowed) and escalations.**
-- **Estimated cost:** from the backend's configured per-token rates, and not a bill.
-  - A known zero shows `$0`.
-  - If any call's cost is unknown, the cost reads **Estimate incomplete**, with the known-cost subtotal and the reason: missing rates, or missing usage when the provider didn't report token counts.
-- **Confidence check:** the decision, and the heuristic score against its threshold. This is an evidence score, not a probability. The check's reasons are listed below it.
-- **Steps that actually ran, in order:**
-  - the tool, or the tier and model
-  - the attempt and status
-  - the step time
-  - the draft's role: rejected draft (not released), released answer, or call did not produce a draft
+  - or, if nothing was released, a plain explanation ("Answer withheld" or "No answer released") and the recorded reason. A 200 response can still carry a `failed` or `budget_exhausted` trace.
+  - The terminal status and stop code are under **Diagnostic details**, and any withheld draft is under **Withheld draft (not released)**. Both are collapsed, and a withheld draft is never shown as an answer.
+- **Three primary metrics:**
+  - **Request time (client, end to end):** measured by the dashboard, including network and server time.
+  - **Model calls (used / allowed).**
+  - **Estimated cost:** from the backend's configured per-token rates, and not a bill. A known zero shows `$0`. If any call's cost is unknown, it reads **Estimate incomplete**, with the known-cost subtotal, and a line below the metrics gives the reason: missing rates, or missing usage when the provider didn't report token counts.
+- **Detailed metrics** (collapsed), with every other recorded value:
+  - models used
+  - input, output and reasoning tokens
+  - same-model retries and tier escalations
+  - verification calls
+- **The route in one sentence**, then the interactive **computational pathway**. Replay it, zoom it, and click a step to inspect it.
+- **Evidence and verification** (collapsed): what backs the answer, and whether it was completed locally with no model call.
+- **Technical details:**
+  - **Confidence check:** the decision, and the heuristic score against its threshold. This is an evidence score, not a probability. The check's reasons are listed below it.
+  - **Steps that actually ran, in order:** the tool, or the tier and model; the attempt and status; the step time; and the draft's role (rejected draft (not released), released answer, or call did not produce a draft). The *sum of step times* (`trace.total_latency_ms`) is shown here.
+  - **Why this route?**
+  - **Token budget: allocated vs used.**
 
 **If something goes wrong:**
 
@@ -1013,8 +1290,8 @@ In the browser tab Streamlit opens, choose **Live Ask** in the sidebar, type a q
 |---|---|
 | "Cannot reach the NeuroRoute API" | Start Window 1 with the command above. |
 | "No response … within 300 s" | Check the uvicorn window. The backend may still be working, so don't resubmit until it finishes. |
-| "The API rejected the request (HTTP 422)" | Edit the question. The message names the field and the problem. |
-| "The backend has no Groq API key (HTTP 503)" | Add `GROQ_API_KEY` to `.env` beside `requirements.txt`, then restart uvicorn. |
+| "The API rejected the request (HTTP 422)" | Edit the question, or check the attachment if one was sent. The message names the field and the problem. |
+| "This question needs a model call, and the backend has no Groq API key (HTTP 503)" | Add `GROQ_API_KEY` to `.env` beside `requirements.txt`, then restart uvicorn. Questions the backend completes locally still work without a key. |
 
 **Settings:**
 - `NEUROROUTE_API_URL`: point the page at another endpoint. The default is `http://127.0.0.1:8000/ask`.
@@ -1022,11 +1299,39 @@ In the browser tab Streamlit opens, choose **Live Ask** in the sidebar, type a q
 
 Set either one in Window 2 before starting Streamlit.
 
+**Inference profiles (one command).** `scripts/launch.py` starts the API, the dashboard, or both, with a named inference profile. It uses the Python that runs it. The backend still reads `GROQ_API_KEY` from the environment or `.env`; the launcher only reports whether a key is present and never prints it.
+
+```powershell
+py scripts/launch.py all                        # standard: existing production behaviour
+py scripts/launch.py all --profile optimized    # EXPERIMENTAL efficiency configuration
+py scripts/launch.py all --profile reliable     # EXPERIMENTAL: optimized + knowledge-aware checks
+py scripts/launch.py all --profile scoped       # EXPERIMENTAL: reliable + answer-scope token allowances
+py scripts/launch.py all --profile scoped_checked   # EXPERIMENTAL: scoped + list-aware checks (judge demo)
+py scripts/launch.py api --profile reliable     # API only (use your own dashboard window)
+py scripts/launch.py all --profile reliable --dry-run   # show the configuration; start nothing
+```
+
+| Profile | What it is | `NR_TRUNCATION_RETRY` | `NR_MEDIUM_DRAFTER` | `NR_TOKEN_POLICY` | `NR_FACT_POLICY` | `NR_COMPLETION_POLICY` |
+|---|---|---|---|---|---|---|
+| `standard` (default) | existing production behaviour | `escalate` | `medium` | `route_cap` | `off` | `model` |
+| `optimized` (**experimental**) | efficiency configuration | `same_model_larger_cap` | `price_dominant` | `adaptive_first_call` | `off` | `model` |
+| `reliable` (**experimental**) | optimized + knowledge-aware checks + deterministic completion | `same_model_larger_cap` | `price_dominant` | `adaptive_first_call` | `knowledge_checks` | `deterministic` |
+| `scoped` (**experimental**) | reliable + [answer-scope token allowances](#experimental-answer-scope-token-allowances-opt-in) | `same_model_larger_cap` | `price_dominant` | `answer_scope` | `knowledge_checks` | `deterministic` |
+| `scoped_checked` (**experimental**) | scoped + [scope-aware retries and list verification](#experimental-scoped-checked-scope-aware-retries-and-list-verification) | `same_model_larger_cap` | `price_dominant` | `answer_scope` | `knowledge_checks_scoped` | `deterministic` |
+
+Every profile sets all five variables explicitly, so a policy variable already in your shell (for example a leftover `NR_FACT_POLICY`) never changes what `standard` or `optimized` mean.
+
+**What `reliable` adds, and what it does not.** Everything under "Knowledge-aware adaptive inference" above: trusted element and unit references, one independent cross-check of factual answers no trusted record backs, deterministic zero-call answers when a tool fully answers the question, and the earlier bounded checks. Before this milestone it was optimized + `bounded_checks` only. Direct answers with no tool result or source behind them get the bounded checks described under "Opt-in factual reliability policy": a draft that says it is unsure or gives conflicting answers is withheld; a biography with no reference, or a calculation the calculator could not interpret, gets one cross-check by a different model. **A second model agreeing is secondary evidence, not proof:** it is labelled "model cross-check" and never treated like a tool result or a source. It now withholds a confident wrong fact when a trusted record contradicts it or when an independent answer conflicts with it; it still cannot catch an error both models share, or a fact outside the reference collections when the cross-check agrees. It costs up to one extra call on cross-checked factual answers and zero calls on deterministic ones.
+
+`all` always connects the dashboard to the API it starts, even if your shell has `NEUROROUTE_API_URL` set (the launcher says it is ignoring it); `dashboard` alone keeps an explicitly set `NEUROROUTE_API_URL`, so it can point at an external backend. Both ports are checked first: if either is taken, nothing starts and the running service is left alone. Each process must answer its health check before the next starts; if one exits, the launcher stops the other; Ctrl+C stops both. Only processes the launcher started are ever stopped.
+
+The profile applies only to the processes the launcher starts. Nothing is written to `.env` or your shell. The banner names the active profile and all five values. Every Live Ask result shows, under **Why this route?** → **Active inference policy**, the profile its own trace matches (standard, optimized, reliable or a custom combination) and all five policies the request actually ran with; a trace records `plan.fact_policy` and `plan.completion_policy` only when they are on, so their absence means `off` / `model`.
+
 **Offline tests:** `tests/test_live_ask.py` drives the page with Streamlit's `AppTest` and a recording `httpx.MockTransport`. It makes no network calls. One of its tests forwards the page's request into the real `/ask` endpoint backed by the offline fixture model.
 
 ### Policy progression (saved live runs, offline)
 
-**Policy progression** (the fourth page in the sidebar) compares three adaptive policies, each measured in its own live benchmark run on the same 18 preregistered development questions (one per family), against the always-large arm from that same run. It needs no API key and no FastAPI server, and it makes no model calls. It reads the saved runs through `dashboard/progression_data.py` and never writes to them.
+**Policy progression** (a section of **Performance** in the navigation bar) compares three adaptive policies, each measured in its own live benchmark run on the same 18 preregistered development questions (one per family), against the always-large arm from that same run. It needs no API key and no FastAPI server, and it makes no model calls. It reads the saved runs through `dashboard/progression_data.py` and never writes to them.
 
 From the repo root:
 
@@ -1034,7 +1339,7 @@ From the repo root:
 python -m streamlit run dashboard/app.py
 ```
 
-Then choose **Policy progression** in the sidebar (or open `http://localhost:8501/Policy_progression`).
+Then click **Performance** in the navigation bar and choose **Policy progression** (or open `http://localhost:8501/Performance?section=policy`; the old `/Policy_progression` URL still works).
 
 **One scoring basis.** Every saved answer is rescored in memory with the current scorer (`scripts/score_eval.py`), so all three runs are counted the same way. The verdict each run recorded is kept and shown wherever the two differ: the same-model retry run recorded 14/18 and rescores to 15/18 (dev-sequences-1). Calls, cost, token caps, finish reasons and latency are always the saved run's own measurements.
 
@@ -1046,10 +1351,10 @@ Then choose **Policy progression** in the sidebar (or open `http://localhost:850
 - missing files, malformed JSON, duplicate records and folders holding more than one run are rejected.
 
 **60-second demo walkthrough:**
-1. **First screen (≈15 s).** The table shows the progression: escalate on cutoff → same-model retry → retry plus price-based drafter. Adaptive goes from 10 to 15 correct out of 18 with 0 wrong releases, and its cost falls from $0.00783145 to $0.00403518. The trade-off table compares each policy with always-large from the same run. The final policy scores 15 vs 14, costs $0.00403518 vs $0.00417112 (3.3% cheaper), and its median latency is 1,141.3 vs 817.7 ms (slower).
-2. **Click "dev-sequences-1" (≈15 s): accuracy.** The final adaptive run is cut off at 128 tokens, then a **same-model retry** at 512 releases the correct 383. Always-large releases an unfinished derivation that was cut off at 512 tokens. The first policy escalated small → medium at the same 128-token cap and withheld.
-3. **Click "dev-budget-1" (≈15 s): cost.** The recorded drafter reason shows why the price-based policy drafted on GPT-OSS-120B instead of Qwen. Both runs with a 512-token retry still withhold this answer, but the row's cost falls from $0.00353840 to $0.00068124.
-4. **Click "dev-dorm-fees-2" (≈15 s): escalation.** In the final run a completed small-model draft was not accepted, and the next call **escalated small → medium**. Compare the same-model retry in step 2: both show "escalations 1", and the page tells them apart from the saved model IDs.
+1. **First screen (≈15 s).** The policy cards and the table show the progression: escalate on cutoff → same-model retry → retry plus price-based drafter. Adaptive goes from 10 to 15 correct out of 18 with 0 wrong releases, and its cost falls from $0.00783145 to $0.00403518. The trade-off table compares each policy with always-large from the same run. The final policy scores 15 vs 14, costs $0.00403518 vs $0.00417112 (3.3% cheaper), and its median latency is 1,141.3 vs 817.7 ms (slower).
+2. **Click "Show dev-sequences-1" (≈15 s): accuracy.** The final adaptive run is cut off at 128 tokens, then a **same-model retry** at 512 releases the correct 383. Always-large releases an unfinished derivation that was cut off at 512 tokens. The first policy escalated small → medium at the same 128-token cap and withheld.
+3. **Click "Show dev-budget-1" (≈15 s): cost.** The recorded drafter reason shows why the price-based policy drafted on GPT-OSS-120B instead of Qwen. Both runs with a 512-token retry still withhold this answer, but the row's cost falls from $0.00353840 to $0.00068124.
+4. **Click "Show dev-dorm-fees-2" (≈15 s): escalation.** In the final run a completed small-model draft was not accepted, and the next call **escalated small → medium**. Compare the same-model retry in step 2: both show "escalations 1", and the page tells them apart from the saved model IDs.
 
 The records do not contain the text of a rejected intermediate draft, the confidence check's reasons, or per-attempt cost and latency. The page says so and shows cost and latency per question.
 

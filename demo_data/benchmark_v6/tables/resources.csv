@@ -1,0 +1,13 @@
+measure,optimized,reliable,change,change_pct_of_optimized
+known_cost_usd,0.00218329,0.00199606,-0.00018723,-8.6
+model_calls,36,23,-13,-36.1
+http_attempts,51,27,-24,-47.1
+input_tokens,5177,3818,-1359,-26.3
+output_tokens,3620,2279,-1341,-37.0
+reasoning_tokens,2499,1562,-937,-37.5
+median_latency_ms,1313.8,12.0,-1301.8,-99.1
+p95_latency_ms,2597.2,3031.9,434.7,16.7
+answer_coverage_of_25,25,24,-1,-4.0
+unsupported_factual_releases,25,0,-25,-100.0
+incorrect_releases_automated,5,1,-4,-80.0
+not_fully_correct_releases_reviewed,3,0,-3,-100.0

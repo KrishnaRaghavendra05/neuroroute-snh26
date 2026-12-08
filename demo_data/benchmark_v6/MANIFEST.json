@@ -1,0 +1,45 @@
+{
+ "label": "Minimum public evidence of the v6 paired benchmark (optimized vs reliable), packaged for the dashboard. Byte-for-byte copies of files in the run's public evidence folder.",
+ "run_id": "a548033449cc4f6aab037f147db3b508",
+ "freeze_sha256": "6eb3075eba7265f4c25a8a10c2ee8afbc929f0d77270e3eb509da5aeecc11212",
+ "source": "benchmark-v6/evidence/public (relative to the evaluation-logs folder)",
+ "excluded": "the private raw records, review sheets and review keys, report prose, raw logs",
+ "files": {
+  "metrics.json": {
+   "sha256": "4a6c76875684b44859053c903a6b75df5d577cccd7adbc6cceb236db3ee5bd36",
+   "matches_evidence_manifest": true
+  },
+  "tables/per_question.csv": {
+   "sha256": "89974fb061499226d82e393656463d1ef09571ca2adadc188b777eb8f871b6df",
+   "matches_evidence_manifest": true
+  },
+  "tables/paired_outcomes.csv": {
+   "sha256": "26a360174562ac86baf635dbb4d96b8cf162d5f66806634eb34611eee1d483cc",
+   "matches_evidence_manifest": true
+  },
+  "tables/resources.csv": {
+   "sha256": "ea32d94d4be0e4dff40e6a8b421c49090f720489f897c86484fdb318f02810c4",
+   "matches_evidence_manifest": true
+  },
+  "traces/1_kp-e7.json": {
+   "sha256": "5ffd17513a6d9540a8f3df316aa714303e11a80ddd43388193c69a53183424ca",
+   "matches_evidence_manifest": true
+  },
+  "traces/2_kp-u1.json": {
+   "sha256": "244554749255685ae29b5d924ff26151259514ffe71e5edc722bae91dbb20a24",
+   "matches_evidence_manifest": true
+  },
+  "traces/3_kp-c2.json": {
+   "sha256": "8292280b9094ebe54d299f6eccaf8f83012f814a413a69e07f1d34d5d96bc473",
+   "matches_evidence_manifest": true
+  },
+  "traces/4_kp-f6.json": {
+   "sha256": "3802341e5bfa0ca415145b40ed7ce25e507798c1447c4ba7c9cd7dd8850325a8",
+   "matches_evidence_manifest": true
+  },
+  "traces/5_kp-f8.json": {
+   "sha256": "e7b039f501a4058e92245861578a9687f364b02ec7166ca02f7c87b120d8a56e",
+   "matches_evidence_manifest": true
+  }
+ }
+}

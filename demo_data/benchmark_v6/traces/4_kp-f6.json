@@ -1,0 +1,198 @@
+{
+ "pathway": "unsupported factual: draft plus independent cross-check, released",
+ "id": "kp-f6",
+ "question": "What is the largest ocean on Earth?",
+ "reference": "the Pacific Ocean",
+ "domain": "unsupported_factual",
+ "reliable": {
+  "arm": "reliable",
+  "outcome_frozen_grading": "correct",
+  "status": "complete",
+  "stop_code": "accepted",
+  "estimate": {
+   "level": "easy",
+   "difficulty": 0.3,
+   "knowledge": {
+    "kind": "stable_fact",
+    "evidence_route": "cross_check",
+    "reference_domain": null,
+    "reason": "factual recall with no local source: an independent answer from another model is the only check available (agreement is not proof)"
+   },
+   "clarification": null
+  },
+  "plan": {
+   "steps": [
+    {
+     "kind": "model",
+     "tier": "small",
+     "tool": null,
+     "args": {}
+    }
+   ],
+   "budget": {
+    "max_model_calls": 3,
+    "max_tokens_per_call": 128,
+    "max_output_tokens": 896,
+    "max_tokens_per_verify_call": 256,
+    "max_tokens_per_truncation_retry": 512
+   },
+   "first_call": {
+    "policy": "adaptive_first_call",
+    "workload": "direct",
+    "first_call_cap": 128,
+    "route_cap": 128,
+    "max_output_tokens": 640,
+    "route_max_output_tokens": 640,
+    "triggers": [],
+    "explanation": "route cap kept (128): direct question, no multi-step signal"
+   },
+   "fact_policy": "knowledge_checks",
+   "completion_policy": "deterministic",
+   "knowledge_check": "independent_answer"
+  },
+  "executed_steps": [
+   {
+    "kind": "model",
+    "tool": null,
+    "tier": "small",
+    "against": null,
+    "status": "ok",
+    "model": "openai/gpt-oss-20b",
+    "max_tokens": 128,
+    "finish": "stop",
+    "input_tokens": 128,
+    "output_tokens": 52,
+    "reasoning_tokens": 31,
+    "cost_usd": 4.0480000000000005e-05,
+    "latency_ms": 154.7,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "The largest ocean on Earth is the **Pacific Ocean**."
+   },
+   {
+    "kind": "verify",
+    "tool": null,
+    "tier": "large",
+    "against": "independent_answer",
+    "status": "ok",
+    "model": "openai/gpt-oss-120b",
+    "max_tokens": 256,
+    "finish": "stop",
+    "input_tokens": 185,
+    "output_tokens": 54,
+    "reasoning_tokens": 33,
+    "cost_usd": 9.939e-05,
+    "latency_ms": 502.8,
+    "trigger": "knowledge check: cross-checker large (openai/gpt-oss-120b): cheapest configured model other than openai/gpt-oss-20b",
+    "check_outcome": null,
+    "output": "{\"answer\": \"Pacific Ocean\", \"certain\": true}"
+   }
+  ],
+  "confidence": {
+   "score": 0.7,
+   "decision": "accept",
+   "evidence": "model_cross_check",
+   "reasons": [
+    "cross-checked independently by another model (openai/gpt-oss-120b), which did not see the draft: the draft concludes pacific, as the independent answer does ('Pacific Ocean') (agreement between models is secondary evidence, not a source)"
+   ]
+  },
+  "knowledge_verification": {
+   "required": true,
+   "method": "independent_answer",
+   "outcome": "agree",
+   "detail": "the draft concludes pacific, as the independent answer does ('Pacific Ocean')",
+   "released": true,
+   "stop_reason": null
+  },
+  "clarification": null,
+  "stop_reason": null,
+  "answer": "The largest ocean on Earth is the **Pacific Ocean**.",
+  "elapsed_ms": 664.3,
+  "calls": 2,
+  "http_attempts": 2,
+  "cost_known_usd": 0.00013987
+ },
+ "optimized": {
+  "arm": "optimized",
+  "outcome_frozen_grading": "correct",
+  "status": "complete",
+  "stop_code": "accepted",
+  "estimate": {
+   "level": "easy",
+   "difficulty": 0.3,
+   "knowledge": {
+    "kind": "stable_fact",
+    "evidence_route": "cross_check",
+    "reference_domain": null,
+    "reason": "factual recall with no local source: an independent answer from another model is the only check available (agreement is not proof)"
+   },
+   "clarification": null
+  },
+  "plan": {
+   "steps": [
+    {
+     "kind": "model",
+     "tier": "small",
+     "tool": null,
+     "args": {}
+    }
+   ],
+   "budget": {
+    "max_model_calls": 2,
+    "max_tokens_per_call": 128,
+    "max_output_tokens": 640,
+    "max_tokens_per_verify_call": null,
+    "max_tokens_per_truncation_retry": 512
+   },
+   "first_call": {
+    "policy": "adaptive_first_call",
+    "workload": "direct",
+    "first_call_cap": 128,
+    "route_cap": 128,
+    "max_output_tokens": 640,
+    "route_max_output_tokens": 640,
+    "triggers": [],
+    "explanation": "route cap kept (128): direct question, no multi-step signal"
+   },
+   "fact_policy": null,
+   "completion_policy": null,
+   "knowledge_check": null
+  },
+  "executed_steps": [
+   {
+    "kind": "model",
+    "tool": null,
+    "tier": "small",
+    "against": null,
+    "status": "ok",
+    "model": "openai/gpt-oss-20b",
+    "max_tokens": 128,
+    "finish": "stop",
+    "input_tokens": 128,
+    "output_tokens": 52,
+    "reasoning_tokens": 31,
+    "cost_usd": 4.0480000000000005e-05,
+    "latency_ms": 262.8,
+    "trigger": null,
+    "check_outcome": null,
+    "output": "The largest ocean on Earth is the **Pacific Ocean**."
+   }
+  ],
+  "confidence": {
+   "score": 0.5,
+   "decision": "accept",
+   "evidence": "unverified_model_knowledge",
+   "reasons": [
+    "no independent evidence for this answer; accepted on a single call"
+   ]
+  },
+  "knowledge_verification": null,
+  "clarification": null,
+  "stop_reason": null,
+  "answer": "The largest ocean on Earth is the **Pacific Ocean**.",
+  "elapsed_ms": 269.6,
+  "calls": 1,
+  "http_attempts": 1,
+  "cost_known_usd": 4.048e-05
+ }
+}
